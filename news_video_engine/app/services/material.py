@@ -88,17 +88,27 @@ def search_videos_pexels(
             if duration < minimum_duration:
                 continue
             video_files = v["video_files"]
-            # loop through each url to determine the best quality
+            # Prefer exact target resolution first, fallback to high-res same-orientation rendition
+            selected_link = ""
+            fallback_link = ""
             for video in video_files:
-                w = int(video["width"])
-                h = int(video["height"])
+                w = int(video.get("width") or 0)
+                h = int(video.get("height") or 0)
                 if w == video_width and h == video_height:
-                    item = MaterialInfo()
-                    item.provider = "pexels"
-                    item.url = video["link"]
-                    item.duration = duration
-                    video_items.append(item)
+                    selected_link = video["link"]
                     break
+                if not fallback_link:
+                    if video_height > video_width and h > w and w >= 720:
+                        fallback_link = video["link"]
+                    elif video_width >= video_height and w >= h and w >= 1280:
+                        fallback_link = video["link"]
+            chosen_link = selected_link or fallback_link
+            if chosen_link:
+                item = MaterialInfo()
+                item.provider = "pexels"
+                item.url = chosen_link
+                item.duration = duration
+                video_items.append(item)
         return video_items
     except Exception as e:
         logger.error(f"search videos failed: {str(e)}")
@@ -428,18 +438,25 @@ def _download_videos_by_script_order(
 
     video_paths = []
     total_duration = 0.0
-    candidate_index = 0
-    while candidate_groups and total_duration <= audio_duration:
-        has_candidate = False
-        for search_term, term_items in candidate_groups:
-            if candidate_index >= len(term_items):
-                continue
+    used_urls = set()
+    num_groups = len(candidate_groups)
+    target_total = max(float(audio_duration), float(max_clip_duration))
 
-            has_candidate = True
-            item = term_items[candidate_index]
+    # Download consecutive clips per topic segment so visuals stay strictly synchronized
+    # with the chronological timeline of the script narration.
+    # Reserve ~88% of timeline for the main story terms (and top up the closing CTA at the end)
+    story_timeline = target_total * 0.88 if num_groups >= 4 else target_total
+    clip_tolerance = float(max_clip_duration) * 0.45
+    for group_idx, (search_term, term_items) in enumerate(candidate_groups):
+        # First segment includes the Cold Open Hook + Open Loop so give it slightly more weight
+        weight_progress = (group_idx + 1.25) / (num_groups + 0.25) if num_groups >= 4 else (group_idx + 1) / num_groups
+        segment_target_duration = story_timeline * min(1.0, weight_progress)
+        for item in term_items:
+            if item.url in used_urls:
+                continue
             try:
                 logger.info(
-                    f"downloading ordered video for '{search_term}': {item.url}"
+                    f"downloading ordered video for segment {group_idx + 1}/{num_groups} ('{search_term}'): {item.url}"
                 )
                 saved_video_path = save_video(
                     video_url=item.url, save_dir=material_directory
@@ -447,20 +464,42 @@ def _download_videos_by_script_order(
                 if saved_video_path:
                     logger.info(f"video saved: {saved_video_path}")
                     video_paths.append(saved_video_path)
+                    used_urls.add(item.url)
                     total_duration += min(max_clip_duration, item.duration)
-                    if total_duration > audio_duration:
-                        logger.info(
-                            f"total duration of downloaded videos: {total_duration} seconds, skip downloading more"
-                        )
+                    if (total_duration + clip_tolerance) >= segment_target_duration or total_duration > audio_duration:
                         break
             except Exception as e:
                 logger.error(
                     f"failed to download ordered video: {utils.to_json(item)} => {str(e)}"
                 )
-
-        if not has_candidate:
+        if total_duration > audio_duration:
+            logger.info(
+                f"total duration of downloaded videos: {total_duration} seconds, skip downloading more"
+            )
             break
-        candidate_index += 1
+
+    # Top up with any remaining unused candidates if still slightly short of audio_duration
+    if total_duration <= audio_duration:
+        for search_term, term_items in candidate_groups:
+            if total_duration > audio_duration:
+                break
+            for item in term_items:
+                if item.url in used_urls:
+                    continue
+                try:
+                    saved_video_path = save_video(
+                        video_url=item.url, save_dir=material_directory
+                    )
+                    if saved_video_path:
+                        video_paths.append(saved_video_path)
+                        used_urls.add(item.url)
+                        total_duration += min(max_clip_duration, item.duration)
+                        if total_duration > audio_duration:
+                            break
+                except Exception as e:
+                    logger.error(
+                        f"failed to download fallback ordered video: {utils.to_json(item)} => {str(e)}"
+                    )
 
     logger.success(f"downloaded {len(video_paths)} ordered videos")
     return video_paths

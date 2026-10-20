@@ -27,14 +27,23 @@ if MPT_DIR.exists():
     sys.path.insert(0, str(MPT_DIR))
 
 from backend.agent import AIAgent
-from backend.content import get_headlines, summarize_news_for_image, get_description, write_post_description, filter_news_summaries, stats
+from backend.content import (
+    get_headlines,
+    summarize_news_for_image,
+    get_description,
+    write_post_description,
+    filter_news_summaries,
+    generate_video_script,
+    generate_trending_reel_metadata,
+    rank_stories_for_trending_reel,
+    stats,
+)
 from backend.image_generator import generate_images, generate_background_image_prompt, generate_background_image, print_news_on_image, save_image
 from backend.upload import upload_all_images, get_images, cleanup_server, upload_to_stage, upload_file_to_stage
 from backend.post import post_to_instagram, post_video_to_instagram, read_caption
-from news_video_engine.app.controllers.v1.video import create_task as mpt_create_task
+from news_video_engine.app.controllers.v1.video import create_task as mpt_create_task, sm as mpt_state
 from news_video_engine.app.models.schema import TaskVideoRequest
 from news_video_engine.app.config import config as mpt_config
-from news_video_engine.app.services import state as mpt_state
 from news_video_engine.app.utils import utils as mpt_utils
 from news_video_engine.app.services.voice import (
     get_all_azure_voices,
@@ -62,6 +71,10 @@ STATE_FILE = Path("pipeline_state.json")
 
 def _load_today_summaries_from_file() -> List[Dict]:
     """Load today's summaries from news_summaries.json if available."""
+    return _load_summaries_from_file(require_today=True)
+
+def _load_summaries_from_file(require_today: bool = False) -> List[Dict]:
+    """Load summaries from news_summaries.json, optionally requiring today's timestamp."""
     image_dir = os.getenv("IMAGE_DIR") or "insta_news_cards"
     summaries_file = Path(image_dir) / "news_summaries.json"
     if not summaries_file.exists():
@@ -72,13 +85,13 @@ def _load_today_summaries_from_file() -> List[Dict]:
         if not isinstance(data, list) or not data:
             return []
 
-        ts_raw = data[0].get("generated_at") if isinstance(data[0], dict) else None
-        if not ts_raw:
-            return []
-
-        ts_str = str(ts_raw).replace("Z", "+00:00")
-        if datetime.fromisoformat(ts_str).date() != datetime.now().date():
-            return []
+        if require_today:
+            ts_raw = data[0].get("generated_at") if isinstance(data[0], dict) else None
+            if not ts_raw:
+                return []
+            ts_str = str(ts_raw).replace("Z", "+00:00")
+            if datetime.fromisoformat(ts_str).date() != datetime.now().date():
+                return []
 
         return [item for item in data if isinstance(item, dict) and item.get("headline") and item.get("summary")]
     except Exception:
@@ -204,10 +217,24 @@ class AISettingsUpdate(BaseModel):
 
 class GenerateVideoRequest(BaseModel):
     script: str
-    subject: str = "Daily News Update"
+    subject: str = "BREAKING NEWS BRIEFING"
+    video_terms: Optional[List[str]] = None
     video_aspect: str = "9:16"
     video_count: int = 1
-    voice_name: str = "en-US-JennyNeural-Female"
+    voice_name: str = "en-US-AndrewMultilingualNeural-Male"
+    voice_rate: float = 1.15
+    video_clip_duration: int = 3
+    video_transition_mode: Optional[str] = "FadeIn"
+    bgm_type: str = "random"
+    bgm_volume: float = 0.12
+    subtitle_position: str = "custom"
+    custom_position: float = 72.0
+    font_name: str = "Montserrat-Bold.ttf"
+    font_size: int = 52
+    text_fore_color: str = "#FFFFFF"
+    text_background_color: str = "#0F172A"
+    stroke_color: str = "#000000"
+    stroke_width: float = 2.5
 
 class PublishVideoRequest(BaseModel):
     task_id: str
@@ -457,10 +484,10 @@ async def update_summary(index: int, summary: str, hashtag: str = ""):
     raise HTTPException(status_code=404, detail="Summary not found")
 
 @app.post("/api/script/generate")
-async def generate_script_from_summaries():
-    """Generate a narration script from cached/file summaries."""
+async def generate_script_from_summaries(max_stories: int = 5):
+    """Generate a high-retention trending Instagram Reels script and caption from cached/file summaries."""
     global summaries_cache
-    summaries = summaries_cache or _load_today_summaries_from_file()
+    summaries = summaries_cache or _load_today_summaries_from_file() or _load_summaries_from_file(require_today=False)
     summaries = filter_news_summaries(summaries)
     if summaries:
         summaries_cache = summaries
@@ -468,18 +495,73 @@ async def generate_script_from_summaries():
     if not summaries:
         raise HTTPException(status_code=400, detail="No summaries found in cache or news_summaries.json")
 
-    lines = [f"Headline {i + 1}: {item['headline']}. {item['summary']}" for i, item in enumerate(summaries)]
-    script = " ".join(lines)
-    return {"script": script, "items": len(summaries)}
+    agent = get_agent()
+    script = await asyncio.to_thread(
+        generate_video_script,
+        agent,
+        summaries,
+        app_settings["summary_model"],
+        max_stories,
+    )
+    if not script:
+        raise HTTPException(status_code=500, detail="Failed to generate narration script")
+
+    metadata = generate_trending_reel_metadata(summaries, script=script, max_stories=max_stories)
+    image_dir = os.getenv("IMAGE_DIR") or "insta_news_cards"
+    os.makedirs(image_dir, exist_ok=True)
+    try:
+        with open(Path(image_dir) / "trending_video_script.json", "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "script": script,
+                    "hook_headline": metadata["hook_headline"],
+                    "caption": metadata["caption"],
+                    "hashtags": metadata["hashtags"],
+                    "curated_count": metadata["curated_count"],
+                    "total_available_items": len(summaries),
+                    "estimated_duration_seconds": metadata["estimated_duration_seconds"],
+                    "generated_at": datetime.now().isoformat(),
+                },
+                f,
+                indent=2,
+                ensure_ascii=False,
+            )
+        with open(Path(image_dir) / "description.txt", "w", encoding="utf-8") as f:
+            f.write(metadata["caption"])
+    except Exception as e:
+        print(f"Warning: could not persist trending_video_script.json: {e}")
+
+    log_activity(
+        f"Generated trending Reel script ({metadata['curated_count']} stories, ~{metadata['estimated_duration_seconds']}s)",
+        "success",
+        {
+            "items": metadata["curated_count"],
+            "words": len(script.split()),
+            "duration_seconds": metadata["estimated_duration_seconds"],
+        },
+        step="video",
+    )
+    return {
+        "script": script,
+        "items": metadata["curated_count"],
+        "total_items": len(summaries),
+        "hook_headline": metadata["hook_headline"],
+        "caption": metadata["caption"],
+        "hashtags": metadata["hashtags"],
+        "video_terms": metadata["video_terms"],
+        "estimated_duration_seconds": metadata["estimated_duration_seconds"],
+    }
 
 def _configure_money_printer_openrouter():
     api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(status_code=400, detail="OPENROUTER_API_KEY is required for video generation")
-    mpt_config.app["llm_provider"] = "openai"
-    mpt_config.app["openai_api_key"] = api_key
-    mpt_config.app["openai_base_url"] = "https://openrouter.ai/api/v1"
-    mpt_config.app["openai_model_name"] = os.getenv("MPT_OPENROUTER_MODEL", "openrouter/free")
+    if app_settings.get("ai_provider") == AIAgent.OLLAMA or not api_key:
+        mpt_config.app["llm_provider"] = "ollama"
+        mpt_config.app["ollama_model_name"] = os.getenv("OLLAMA_SUMMARY_MODEL", "llama3")
+    else:
+        mpt_config.app["llm_provider"] = "openai"
+        mpt_config.app["openai_api_key"] = api_key
+        mpt_config.app["openai_base_url"] = "https://openrouter.ai/api/v1"
+        mpt_config.app["openai_model_name"] = os.getenv("MPT_OPENROUTER_MODEL", "openrouter/free")
     mpt_config.app["pexels_api_keys"] = _csv_env("MPT_PEXELS_API_KEYS")
     mpt_config.app["twelvelabs_api_keys"] = _csv_env("MPT_TWELVELABS_API_KEYS")
     mpt_config.app["pixabay_api_keys"] = _csv_env("MPT_PIXABAY_API_KEYS")
@@ -488,20 +570,49 @@ def _configure_money_printer_openrouter():
 
 @app.post("/api/video/generate")
 async def generate_video_with_money_printer(http_request: Request, request: GenerateVideoRequest):
-    """Generate video using embedded MoneyPrinterTurbo logic."""
+    """Generate trending Instagram Reel video using embedded MoneyPrinterTurbo logic."""
     script = request.script.strip()
     if not script:
         raise HTTPException(status_code=400, detail="script is required")
     try:
         _configure_money_printer_openrouter()
+        transition_mode = request.video_transition_mode
+        if transition_mode in ("", "None", "none"):
+            transition_mode = None
+        bgm_type = "" if request.bgm_type in ("none", "None", "off", "false") else (request.bgm_type or "random")
+        resolved_terms = request.video_terms
+        if not resolved_terms:
+            try:
+                summaries = _load_summaries_for_script()
+                if summaries:
+                    resolved_terms = generate_trending_reel_metadata(summaries, script=script).get("video_terms")
+            except Exception:
+                resolved_terms = None
         payload = mpt_create_task(
             http_request,
             TaskVideoRequest(
-                video_subject=request.subject.strip() or "Daily News Update",
+                video_subject=request.subject.strip() or "BREAKING NEWS BRIEFING",
                 video_script=script,
+                video_terms=resolved_terms,
                 video_aspect=request.video_aspect, # type: ignore
                 video_count=request.video_count,
-                voice_name=request.voice_name.strip() or "en-US-JennyNeural-Female",
+                voice_name=request.voice_name.strip() or "en-US-AndrewMultilingualNeural-Male",
+                voice_rate=max(0.8, min(1.5, float(request.voice_rate or 1.15))),
+                video_clip_duration=max(2, min(8, int(request.video_clip_duration or 3))),
+                video_transition_mode=transition_mode, # type: ignore
+                bgm_type=bgm_type,
+                bgm_volume=max(0.0, min(0.5, float(request.bgm_volume if request.bgm_volume is not None else 0.12))),
+                match_materials_to_script=True,
+                subtitle_enabled=True,
+                subtitle_position=request.subtitle_position or "custom",
+                custom_position=float(request.custom_position or 72.0),
+                font_name=request.font_name or "Montserrat-Bold.ttf",
+                font_size=int(request.font_size or 52),
+                text_fore_color=request.text_fore_color or "#FFFFFF",
+                text_background_color=request.text_background_color or "#0F172A",
+                rounded_subtitle_background=True,
+                stroke_color=request.stroke_color or "#000000",
+                stroke_width=float(request.stroke_width or 2.5),
             ),
             stop_at="video",
         )
@@ -528,9 +639,38 @@ def _video_url_from_task_output(task_id: str, file_path: str) -> Optional[str]:
         return None
     return f"/api/video/file/{task_id}/{p.name}"
 
+def _get_or_restore_video_task(task_id: str) -> Optional[Dict[str, Any]]:
+    task = mpt_state.state.get_task(task_id)
+    if task:
+        return task
+    tasks_root = Path(mpt_utils.task_dir()).resolve()
+    task_dir = (tasks_root / task_id).resolve()
+    if tasks_root not in task_dir.parents or not task_dir.is_dir():
+        return None
+    final_videos = [
+        str(p.resolve())
+        for p in sorted(task_dir.glob("final-*.mp4"))
+        if p.is_file() and p.stem.removeprefix("final-").isdigit()
+    ]
+    if final_videos:
+        combined_videos = [
+            str(p.resolve())
+            for p in sorted(task_dir.glob("combined-*.mp4"))
+            if p.is_file() and p.stem.removeprefix("combined-").isdigit()
+        ]
+        mpt_state.state.update_task(
+            task_id,
+            state=1,
+            progress=100,
+            videos=final_videos,
+            combined_videos=combined_videos,
+        )
+        return mpt_state.state.get_task(task_id)
+    return None
+
 @app.get("/api/video/task/{task_id}")
 async def get_video_task(task_id: str):
-    task = mpt_state.state.get_task(task_id)
+    task = _get_or_restore_video_task(task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Video task not found")
     videos = task.get("videos", []) or []
@@ -560,7 +700,7 @@ async def get_video_file(task_id: str, filename: str):
 
 @app.post("/api/video/publish")
 async def publish_video_to_instagram(request: PublishVideoRequest):
-    task = mpt_state.state.get_task(request.task_id)
+    task = _get_or_restore_video_task(request.task_id)
     if not task:
         raise HTTPException(status_code=404, detail="Video task not found")
     videos = task.get("videos", []) or []
@@ -582,18 +722,28 @@ async def publish_video_to_instagram(request: PublishVideoRequest):
 
 @app.get("/api/video/voices")
 async def get_video_voices():
-    default_voice = "en-US-JennyNeural-Female"
-    voices = [default_voice]
+    default_voice = "en-US-AndrewMultilingualNeural-Male"
+    featured_voices = [
+        "en-US-AndrewMultilingualNeural-Male",
+        "en-US-AvaMultilingualNeural-Female",
+        "en-US-BrianMultilingualNeural-Male",
+        "en-US-EmmaMultilingualNeural-Female",
+        "en-US-GuyNeural-Male",
+        "en-US-AriaNeural-Female",
+        "en-US-ChristopherNeural-Male",
+        "en-GB-RyanNeural-Male",
+        "en-GB-SoniaNeural-Female",
+        "en-US-JennyNeural-Female",
+    ]
+    voices = list(featured_voices)
     voices.extend(get_all_azure_voices())
     voices.extend(get_siliconflow_voices())
     voices.extend(get_gemini_voices())
     voices.extend(get_mimo_voices())
     voices.extend(get_chatterbox_voices())
     voices.extend(get_elevenlabs_voices(mpt_config.elevenlabs.get("api_key", "")))
-    deduped = sorted(set(v for v in voices if v))
-    if default_voice in deduped:
-        deduped.remove(default_voice)
-    return {"default_voice": default_voice, "voices": [default_voice, *deduped]}
+    deduped = sorted(set(v for v in voices if v and v not in featured_voices))
+    return {"default_voice": default_voice, "voices": [*featured_voices, *deduped]}
 
 # Image Generation
 async def _generate_images_background():

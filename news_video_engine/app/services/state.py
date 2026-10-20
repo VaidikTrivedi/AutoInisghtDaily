@@ -175,6 +175,8 @@ _redis_port = config.app.get("redis_port", 6379)
 _redis_db = config.app.get("redis_db", 0)
 _redis_password = config.app.get("redis_password", None)
 
+import sys as _sys
+
 state = (
     RedisState(
         host=_redis_host, port=_redis_port, db=_redis_db, password=_redis_password
@@ -182,3 +184,7 @@ state = (
     if _enable_redis
     else MemoryState()
 )
+
+_sys.modules.setdefault("app.services.state", _sys.modules[__name__])
+_sys.modules.setdefault("news_video_engine.app.services.state", _sys.modules[__name__])
+

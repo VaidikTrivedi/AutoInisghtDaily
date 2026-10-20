@@ -83,7 +83,9 @@ function showSection(sectionName) {
     if (sectionName === 'post') refreshStaging();
     if (sectionName === 'settings') loadSettings();
     if (sectionName === 'video') loadVideoVoices();
-    if (sectionName === 'video' && state.videoTaskId) startVideoTaskPolling(state.videoTaskId);
+    if (sectionName === 'video' && state.videoTaskId && state.videoTaskState !== 1 && state.videoTaskState !== -1) {
+        startVideoTaskPolling(state.videoTaskId);
+    }
 }
 
 function toggleSidebar() {
@@ -379,30 +381,44 @@ async function generateImages() {
 }
 
 async function createScript() {
-    showLoading('Creating script from summaries...');
+    showLoading('Creating high-retention trending Reels script...');
     const resultEl = document.getElementById('scriptResult');
     const previewEl = document.getElementById('scriptPreview');
     const scriptText = document.getElementById('scriptText');
+    const subjectEl = document.getElementById('videoSubject');
+    const captionEl = document.getElementById('videoCaption');
+    const maxStories = parseInt(document.getElementById('videoMaxStories')?.value || '5', 10) || 5;
     if (resultEl) resultEl.textContent = '';
     if (previewEl) previewEl.style.display = 'none';
 
     try {
-        const scriptData = await apiCall('/api/script/generate', { method: 'POST' });
+        const scriptData = await apiCall(`/api/script/generate?max_stories=${maxStories}`, { method: 'POST' });
         
         if (!scriptData.script) {
             throw new Error('No script returned from API');
         }
 
         if (resultEl) {
-            resultEl.innerHTML = `✅ Script created from ${scriptData.items} summaries`;
+            const estDur = scriptData.estimated_duration_seconds ? ` (~${scriptData.estimated_duration_seconds}s at 1.15x pace)` : '';
+            resultEl.innerHTML = `✅ Trending Reels script created from top ${scriptData.items} high-impact stories${estDur}`;
         }
         
         if (scriptText) {
+            scriptText.value = scriptData.script;
             scriptText.textContent = scriptData.script;
-            previewEl.style.display = 'block';
+            if (previewEl) previewEl.style.display = 'block';
+        }
+        if (subjectEl && scriptData.hook_headline) {
+            subjectEl.value = scriptData.hook_headline;
+        }
+        if (captionEl && scriptData.caption) {
+            captionEl.value = scriptData.caption;
+        }
+        if (Array.isArray(scriptData.video_terms)) {
+            state.videoTerms = scriptData.video_terms;
         }
 
-        showToast('Script created successfully', 'success');
+        showToast('Trending Reels script & viral caption created!', 'success');
         refreshActivity();
     } catch (e) {
         console.error(e);
@@ -414,33 +430,82 @@ async function createScript() {
 }
 
 async function generateVideo() {
-    showLoading('Generating video from all summaries...');
+    showLoading('Preparing trending Reel generation...');
     const resultEl = document.getElementById('videoGenerateResult');
+    const scriptResultEl = document.getElementById('scriptResult');
+    const previewEl = document.getElementById('scriptPreview');
+    const scriptTextEl = document.getElementById('scriptText');
+    const subjectEl = document.getElementById('videoSubject');
+    const captionEl = document.getElementById('videoCaption');
     const voiceInput = document.getElementById('videoVoiceName');
-    const voiceName = (voiceInput?.value || 'en-US-JennyNeural-Female').trim() || 'en-US-JennyNeural-Female';
+    const voiceName = (voiceInput?.value || 'en-US-AndrewMultilingualNeural-Male').trim() || 'en-US-AndrewMultilingualNeural-Male';
+    const voiceRate = parseFloat(document.getElementById('videoVoiceRate')?.value || '1.15') || 1.15;
+    const clipDuration = parseInt(document.getElementById('videoClipDuration')?.value || '3', 10) || 3;
+    const transitionMode = (document.getElementById('videoTransitionMode')?.value || 'FadeIn').trim();
+    const bgmType = (document.getElementById('videoBgmType')?.value || 'random').trim();
+    const maxStories = parseInt(document.getElementById('videoMaxStories')?.value || '5', 10) || 5;
     if (resultEl) resultEl.textContent = '';
 
     try {
-        const scriptData = await apiCall('/api/script/generate', { method: 'POST' });
-        showLoading('Starting video generation...');
+        let script = (scriptTextEl?.value || scriptTextEl?.textContent || '').trim();
+        if (!script) {
+            showLoading('Creating high-retention trending Reels script...');
+            const scriptData = await apiCall(`/api/script/generate?max_stories=${maxStories}`, { method: 'POST' });
+            script = (scriptData.script || '').trim();
+            if (scriptTextEl && script) {
+                scriptTextEl.value = script;
+                scriptTextEl.textContent = script;
+                if (previewEl) previewEl.style.display = 'block';
+                if (scriptResultEl) {
+                    const estDur = scriptData.estimated_duration_seconds ? ` (~${scriptData.estimated_duration_seconds}s at 1.15x pace)` : '';
+                    scriptResultEl.innerHTML = `✅ Trending Reels script created from top ${scriptData.items} high-impact stories${estDur}`;
+                }
+            }
+            if (subjectEl && scriptData.hook_headline) {
+                subjectEl.value = scriptData.hook_headline;
+            }
+            if (captionEl && scriptData.caption && !captionEl.value.trim()) {
+                captionEl.value = scriptData.caption;
+            }
+            if (Array.isArray(scriptData.video_terms)) {
+                state.videoTerms = scriptData.video_terms;
+            }
+        }
+        const subject = (subjectEl?.value || 'BREAKING NEWS BRIEFING').trim() || 'BREAKING NEWS BRIEFING';
+        showLoading('Starting trending Reel video generation...');
 
         const videoData = await apiCall('/api/video/generate', {
             method: 'POST',
             body: JSON.stringify({
-                script: scriptData.script,
-                subject: 'Daily News Update',
+                script: script,
+                subject: subject,
+                video_terms: state.videoTerms || null,
                 video_aspect: '9:16',
                 video_count: 1,
-                voice_name: voiceName
+                voice_name: voiceName,
+                voice_rate: voiceRate,
+                video_clip_duration: clipDuration,
+                video_transition_mode: transitionMode,
+                bgm_type: bgmType,
+                bgm_volume: 0.12,
+                subtitle_position: 'custom',
+                custom_position: 72.0,
+                font_name: 'Montserrat-Bold.ttf',
+                font_size: 52,
+                text_fore_color: '#FFFFFF',
+                text_background_color: '#0F172A',
+                stroke_color: '#000000',
+                stroke_width: 2.5
             })
         });
 
         state.videoTaskId = videoData.task_id || '';
+        state.videoTaskState = 4;
         if (resultEl && state.videoTaskId) {
             resultEl.innerHTML = `Task started: <code>${state.videoTaskId}</code>`;
         }
         startVideoTaskPolling(state.videoTaskId);
-        showToast('Video task started', 'success');
+        showToast('Trending Reel task started', 'success');
         refreshActivity();
     } catch (e) {
         console.error(e);
@@ -456,7 +521,7 @@ async function loadVideoVoices() {
         const data = await apiCall('/api/video/voices');
         const voices = Array.isArray(data.voices) ? data.voices : [];
         if (voices.length === 0) return;
-        const defaultVoice = data.default_voice || 'en-US-JennyNeural-Female';
+        const defaultVoice = data.default_voice || 'en-US-AndrewMultilingualNeural-Male';
         const currentValue = voiceSelect.value || defaultVoice;
         state.videoVoices = voices;
         voiceSelect.innerHTML = voices
@@ -485,11 +550,11 @@ function startVideoTaskPolling(taskId) {
 }
 
 async function fetchVideoTaskStatus(taskId) {
+    const statusEl = document.getElementById('videoTaskStatus');
     try {
         const data = await apiCall(`/api/video/task/${taskId}`);
         state.videoTaskState = data.state;
         state.videoUrls = data.videos || [];
-        const statusEl = document.getElementById('videoTaskStatus');
         const publishBtn = document.getElementById('publishVideoBtn');
         const player = document.getElementById('generatedVideoPlayer');
         const progress = data.progress ?? 0;
@@ -514,7 +579,15 @@ async function fetchVideoTaskStatus(taskId) {
         return false;
     } catch (e) {
         console.error(e);
-        return false;
+        state.videoTaskState = -1;
+        if (statusEl) {
+            statusEl.textContent = `Error checking video task (${taskId}): ${e.message || 'Unknown error'}`;
+        }
+        if (videoTaskPollInterval) {
+            clearInterval(videoTaskPollInterval);
+            videoTaskPollInterval = null;
+        }
+        return true;
     }
 }
 

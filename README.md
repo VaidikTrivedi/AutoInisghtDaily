@@ -16,8 +16,13 @@
 - Summarizes news using AI (supports both local Ollama and cloud-based OpenRouter)
 - AI-powered image generation with themed styling (finance, tech, politics, general)
 - Generates Instagram-ready images with custom fonts and themes
-- Generates short news videos from summaries using the embedded `news_video_engine`
-- Voice selection dropdown in UI (default + provider voices)
+- Generates high-retention **Trending Instagram Reels** from summaries using the embedded `news_video_engine`:
+  - Curates & ranks stories for viral curiosity (3-second pattern-interrupt cold open + open-loop finale + comment/DM-share CTA)
+  - 3s fast visual cuts with topic-locked chronological B-roll & full-bleed 9:16 center cropping
+  - Energetic 1.15x voice pacing (`en-US-AndrewMultilingualNeural-Male` default + multi-provider voices)
+  - Top `● BREAKING` broadcast header pill, lower-third readability vignette, and safe-zone 2–4 word pop captions (`72%` Y)
+  - Built-in royalty-free newsroom pulse background music (`news_video_engine/resource/songs/`)
+  - Auto-generated viral Instagram Reels captions & hashtags
 - Built-in video task polling, video preview, and Reels publishing from the dashboard
 - Uploads images to a staging server for public access
 - Posts carousels to Instagram using the Graph API
@@ -107,10 +112,17 @@ Then open `http://localhost:8000` and run:
 
 ### CLI pipeline
 
-Run the main pipeline:
+Run the main image carousel pipeline:
 
 ```bash
 python main.py
+```
+
+Or generate a **Trending Instagram Reel** (script + viral caption + rendered 9:16 MP4) directly from CLI:
+
+```bash
+python generate_trending_video.py                # Generate trending script, caption & render 9:16 MP4
+python generate_trending_video.py --script-only  # Only generate trending script & caption
 ```
 
 This will:
@@ -155,3 +167,6 @@ The project supports two AI providers via the `AIAgent` abstraction:
 ---
 
 ## Follow @AutoInsightDaily on Instagram for the latest AI-summarized news
+
+
+copilot --resume=64b9a703-bb6d-4062-a5a4-4d0bab78c2c4

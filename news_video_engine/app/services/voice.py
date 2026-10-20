@@ -1491,57 +1491,168 @@ def _write_subtitle_items(sub_items: list[str], subtitle_file: str) -> bool:
         return False
 
 
+LIVE_CAPTION_MAX_WORDS = 4
+LIVE_CAPTION_MAX_CHARS = 26
+
+
+def _split_words_into_live_chunks(
+    words: list[str],
+    max_words: int = LIVE_CAPTION_MAX_WORDS,
+    max_chars: int = LIVE_CAPTION_MAX_CHARS,
+) -> list[list[str]]:
+    if not words:
+        return []
+    joined = " ".join(words)
+    if len(words) <= max_words and len(joined) <= max_chars:
+        return [words]
+
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    for word in words:
+        candidate = " ".join(current + [word])
+        if current and (len(current) >= max_words or len(candidate) > max_chars):
+            chunks.append(current)
+            current = [word]
+        else:
+            current.append(word)
+    if current:
+        chunks.append(current)
+
+    # Rebalance if the last chunk is just 1 orphaned word and the previous chunk has >= 3 words
+    if len(chunks) >= 2 and len(chunks[-1]) == 1 and len(chunks[-2]) >= 3:
+        moved = chunks[-2].pop()
+        chunks[-1].insert(0, moved)
+
+    return chunks
+
+
 def _build_subtitle_items_from_edge_cues(
     sub_maker: SubMaker, script_lines: list[str]
 ) -> list[str]:
     """
-    将 edge_tts 7.x 的细粒度 `cues` 聚合为按脚本断句的 SRT 片段。
-
-    背景：
-    edge_tts 7.x 的 `SubMaker.get_srt()` 更偏向逐词/逐短语的时间轴。
-    对英文做逐词高亮尚可，但中文短视频字幕如果直接照搬，会出现
-    “金钱 / 是 / 一种 / 社会 / 工具” 这种阅读体验很差的效果。
-
-    实现策略：
-    1. 逐个消费 cues 中的 `content`；
-    2. 累积成一段候选文本；
-    3. 当候选文本与脚本里当前目标断句匹配时，收敛为一个完整字幕段；
-    4. 使用第一条 cue 的开始时间和最后一条 cue 的结束时间，保证时间轴连续。
+    将 edge_tts 7.x 的细粒度 `cues` 聚合为按脚本断句的 SRT 片段，
+    并将过长句子进一步切分为紧凑的单行底部实时字幕（Live Captions）。
     """
     formatter = _build_subtitle_formatter()
-    sub_items = []
+    matched_clauses: list[tuple[str, list]] = []
     sub_index = 0
     current_text = ""
-    current_start_time = None
+    current_cues = []
 
     for cue in sub_maker.cues:
         cue_text = unescape(cue.content)
-        if current_start_time is None:
-            current_start_time = int(cue.start.total_seconds() * 10000000)
-
-        current_end_time = int(cue.end.total_seconds() * 10000000)
         current_text += cue_text
+        current_cues.append(cue)
 
         matched_text = _match_script_line(script_lines, current_text, sub_index)
         if not matched_text:
             continue
 
+        matched_clauses.append((matched_text, list(current_cues)))
         sub_index += 1
-        sub_items.append(
-            formatter(
-                idx=sub_index,
-                start_time=current_start_time,
-                end_time=current_end_time,
-                sub_text=matched_text,
-            )
-        )
         current_text = ""
-        current_start_time = None
+        current_cues = []
 
-    if current_text.strip():
+    if current_text.strip() or len(matched_clauses) != len(script_lines):
         logger.warning(
-            f"edge cues still have unmatched text after aggregation: {current_text}"
+            f"edge cues clause match incomplete (matched {len(matched_clauses)}/{len(script_lines)}), falling back to pause-grouped live cues"
         )
+        matched_clauses = []
+        group: list = []
+        for cue in sub_maker.cues:
+            if group:
+                gap = (cue.start - group[-1].end).total_seconds()
+                if gap >= 0.22:
+                    clause_str = " ".join(
+                        unescape(c.content).strip()
+                        for c in group
+                        if unescape(c.content).strip()
+                    )
+                    if clause_str:
+                        matched_clauses.append((clause_str, list(group)))
+                    group = []
+            group.append(cue)
+        if group:
+            clause_str = " ".join(
+                unescape(c.content).strip()
+                for c in group
+                if unescape(c.content).strip()
+            )
+            if clause_str:
+                matched_clauses.append((clause_str, list(group)))
+
+    sub_items: list[str] = []
+    item_idx = 0
+
+    for clause_text, clause_cues in matched_clauses:
+        if not clause_cues:
+            continue
+
+        clause_words = clause_text.split()
+        if (
+            len(clause_words) <= LIVE_CAPTION_MAX_WORDS
+            and len(clause_text) <= LIVE_CAPTION_MAX_CHARS
+        ):
+            item_idx += 1
+            start_time = int(clause_cues[0].start.total_seconds() * 10000000)
+            end_time = int(clause_cues[-1].end.total_seconds() * 10000000)
+            sub_items.append(
+                formatter(
+                    idx=item_idx,
+                    start_time=start_time,
+                    end_time=end_time,
+                    sub_text=clause_text,
+                )
+            )
+            continue
+
+        # When script word count aligns with cue count, preserve script punctuation per word
+        if len(clause_words) == len(clause_cues):
+            word_chunks = _split_words_into_live_chunks(clause_words)
+            cue_cursor = 0
+            for w_chunk in word_chunks:
+                sub_cues = clause_cues[cue_cursor : cue_cursor + len(w_chunk)]
+                cue_cursor += len(w_chunk)
+                if not sub_cues:
+                    continue
+                item_idx += 1
+                start_time = int(sub_cues[0].start.total_seconds() * 10000000)
+                end_time = int(sub_cues[-1].end.total_seconds() * 10000000)
+                sub_items.append(
+                    formatter(
+                        idx=item_idx,
+                        start_time=start_time,
+                        end_time=end_time,
+                        sub_text=" ".join(w_chunk),
+                    )
+                )
+        else:
+            cue_words = [
+                unescape(c.content).strip()
+                for c in clause_cues
+                if unescape(c.content).strip()
+            ]
+            non_empty_cues = [
+                c for c in clause_cues if unescape(c.content).strip()
+            ]
+            word_chunks = _split_words_into_live_chunks(cue_words)
+            cue_cursor = 0
+            for w_chunk in word_chunks:
+                sub_cues = non_empty_cues[cue_cursor : cue_cursor + len(w_chunk)]
+                cue_cursor += len(w_chunk)
+                if not sub_cues:
+                    continue
+                item_idx += 1
+                start_time = int(sub_cues[0].start.total_seconds() * 10000000)
+                end_time = int(sub_cues[-1].end.total_seconds() * 10000000)
+                sub_items.append(
+                    formatter(
+                        idx=item_idx,
+                        start_time=start_time,
+                        end_time=end_time,
+                        sub_text=" ".join(w_chunk),
+                    )
+                )
 
     return sub_items
 
@@ -1550,15 +1661,14 @@ def _build_subtitle_items_from_legacy_submaker(
     sub_maker: SubMaker, script_lines: list[str]
 ) -> list[str]:
     """
-    将项目原有 `subs/offset` 结构聚合为按脚本断句的 SRT 片段。
-
-    这部分保留了原来的核心思路，只是拆成独立函数，便于与 edge_tts 7.x
-    的 cues 聚合逻辑共享同一套断句匹配与落盘流程。
+    将项目原有 `subs/offset` 结构聚合为按脚本断句的 SRT 片段，
+    并将过长句子按字符比例切分为紧凑的底部实时字幕。
     """
     formatter = _build_subtitle_formatter()
     start_time = -1.0
     sub_items = []
     sub_index = 0
+    item_idx = 0
     sub_line = ""
 
     legacy_offsets = getattr(sub_maker, "offset", [])
@@ -1574,14 +1684,28 @@ def _build_subtitle_items_from_legacy_submaker(
             continue
 
         sub_index += 1
-        sub_items.append(
-            formatter(
-                idx=sub_index,
-                start_time=start_time,
-                end_time=current_end_time,
-                sub_text=matched_text,
+        word_chunks = _split_words_into_live_chunks(matched_text.split())
+        total_duration = max(1.0, float(current_end_time - start_time))
+        chunk_texts = [" ".join(chunk) for chunk in word_chunks if chunk]
+        total_chars = max(1, sum(len(t) for t in chunk_texts))
+        cursor_time = float(start_time)
+
+        for i, chunk_text in enumerate(chunk_texts):
+            item_idx += 1
+            if i == len(chunk_texts) - 1:
+                chunk_end = float(current_end_time)
+            else:
+                chunk_end = cursor_time + total_duration * (len(chunk_text) / total_chars)
+            sub_items.append(
+                formatter(
+                    idx=item_idx,
+                    start_time=int(cursor_time),
+                    end_time=int(chunk_end),
+                    sub_text=chunk_text,
+                )
             )
-        )
+            cursor_time = chunk_end
+
         start_time = -1.0
         sub_line = ""
 
@@ -1597,7 +1721,7 @@ def create_subtitle(sub_maker: SubMaker, text: str, subtitle_file: str):
     """
     优化字幕文件
     1. 将字幕文件按照标点符号分割成多行
-    2. 逐行匹配字幕文件中的文本
+    2. 逐行匹配字幕文件中的文本并切分为紧凑的底部实时字幕
     3. 生成新的字幕文件
     """
     text = _format_text(text)
@@ -1610,15 +1734,16 @@ def create_subtitle(sub_maker: SubMaker, text: str, subtitle_file: str):
                 sub_maker, script_lines
             )
 
-        if len(sub_items) != len(script_lines):
+        if not sub_items:
             logger.warning(
-                f"failed, sub_items len: {len(sub_items)}, script_lines len: {len(script_lines)}"
+                f"failed to build subtitle items, script_lines len: {len(script_lines)}"
             )
             return
 
         _write_subtitle_items(sub_items, subtitle_file)
     except Exception as e:
         logger.error(f"failed, error: {str(e)}")
+
 
 
 def _get_audio_duration_from_submaker(sub_maker: SubMaker):

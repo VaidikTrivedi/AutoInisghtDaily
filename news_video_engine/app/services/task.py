@@ -42,7 +42,7 @@ def generate_terms(task_id, params, video_script):
         video_terms = llm.generate_terms(
             video_subject=params.video_subject,
             video_script=video_script,
-            amount=8 if params.match_materials_to_script else 5,
+            amount=10 if params.match_materials_to_script else 6,
             match_script_order=params.match_materials_to_script,
         )
     else:

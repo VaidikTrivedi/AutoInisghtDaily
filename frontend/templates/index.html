@@ -243,49 +243,92 @@
         <!-- Video Section -->
         <section class="section" id="videoSection">
             <div class="section-header">
-                <h2><i class="fas fa-video"></i> MoneyPrinterTurbo Video</h2>
+                <h2><i class="fas fa-video"></i> Trending Instagram Reels Studio</h2>
             </div>
 
             <div class="card">
-                <h3><i class="fas fa-scroll"></i> Create Script</h3>
-                <p style="color: var(--text-secondary); margin-bottom: 12px;">Generate narration script from all summaries.</p>
-                <button class="btn btn-primary" onclick="createScript()">
-                    <i class="fas fa-wand-magic-sparkles"></i> Create Script
-                </button>
+                <h3><i class="fas fa-scroll"></i> 1. Create Viral Reels Script & Hook</h3>
+                <p style="color: var(--text-secondary); margin-bottom: 12px;">Curates top high-curiosity stories with a 3-second pattern-interrupt cold open, open-loop payoff, and comment/DM-share CTA.</p>
+                <div style="display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px;">
+                    <div class="setting-item" style="margin-bottom: 0; min-width: 180px;">
+                        <label for="videoMaxStories">Curated Stories (Optimal: 4–5)</label>
+                        <input type="number" id="videoMaxStories" value="5" min="1" max="8">
+                    </div>
+                    <button class="btn btn-primary" onclick="createScript()">
+                        <i class="fas fa-wand-magic-sparkles"></i> Create Trending Script
+                    </button>
+                </div>
                 <div id="scriptResult" style="margin-top: 12px; color: var(--text-secondary);"></div>
-                <div id="scriptPreview" style="margin-top: 12px; padding: 12px; background: var(--bg-secondary); border-radius: 8px; display: none; max-height: 200px; overflow-y: auto;">
-                    <h4>Generated Script:</h4>
-                    <p id="scriptText" style="margin: 0; font-size: 0.9em; line-height: 1.5;"></p>
+                <div id="scriptPreview" style="margin-top: 12px; padding: 12px; background: var(--bg-secondary); border-radius: 8px; display: none;">
+                    <h4 style="margin-bottom: 8px;">Generated Trending Reels Script (Editable):</h4>
+                    <textarea id="scriptText" rows="6" style="width: 100%; margin: 0; font-size: 0.9em; line-height: 1.5; background: var(--bg-card); color: var(--text-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; resize: vertical;"></textarea>
                 </div>
             </div>
 
             <div class="card">
-                <h3><i class="fas fa-film"></i> Generate Video</h3>
-                <p style="color: var(--text-secondary); margin-bottom: 12px;">Creates one video narrating all summaries.</p>
-                <div class="setting-item" style="margin-bottom: 12px;">
-                    <label for="videoVoiceName">Voice Name</label>
-                    <select id="videoVoiceName">
-                        <option value="en-US-JennyNeural-Female" selected>en-US-JennyNeural-Female</option>
-                    </select>
+                <h3><i class="fas fa-film"></i> 2. Trending Video Parameters & Generation</h3>
+                <p style="color: var(--text-secondary); margin-bottom: 12px;">Optimized for Instagram Reels watch time: 3s fast cuts, 1.15x energetic voice, breaking-news top banner, pulse BGM, and safe-zone pop captions.</p>
+                <div class="settings-grid" style="margin-bottom: 16px;">
+                    <div class="setting-item">
+                        <label for="videoSubject">Top Hook Banner Text</label>
+                        <input type="text" id="videoSubject" value="BREAKING NEWS BRIEFING" placeholder="e.g. TESLA FLYING SPACEX ROADSTER">
+                    </div>
+                    <div class="setting-item">
+                        <label for="videoVoiceName">Anchor Voice</label>
+                        <select id="videoVoiceName">
+                            <option value="en-US-AndrewMultilingualNeural-Male" selected>en-US-AndrewMultilingualNeural-Male</option>
+                        </select>
+                    </div>
+                    <div class="setting-item">
+                        <label for="videoVoiceRate">Voice Pacing (Speed)</label>
+                        <select id="videoVoiceRate">
+                            <option value="1.05">1.05x (Standard Broadcast)</option>
+                            <option value="1.15" selected>1.15x (Trending Reels Optimal)</option>
+                            <option value="1.22">1.22x (High-Urgency Breaking)</option>
+                        </select>
+                    </div>
+                    <div class="setting-item">
+                        <label for="videoClipDuration">Visual Cut Pacing</label>
+                        <select id="videoClipDuration">
+                            <option value="2">Every 2s (Hyper-Fast)</option>
+                            <option value="3" selected>Every 3s (Trending Reels Optimal)</option>
+                            <option value="4">Every 4s (Standard)</option>
+                        </select>
+                    </div>
+                    <div class="setting-item">
+                        <label for="videoTransitionMode">Clip Transitions</label>
+                        <select id="videoTransitionMode">
+                            <option value="FadeIn" selected>FadeIn (Smooth Cut)</option>
+                            <option value="Shuffle">Shuffle (Dynamic Mix)</option>
+                            <option value="None">Hard Cut Only</option>
+                        </select>
+                    </div>
+                    <div class="setting-item">
+                        <label for="videoBgmType">Background News Pulse BGM</label>
+                        <select id="videoBgmType">
+                            <option value="random" selected>Enabled (Trending News Pulse)</option>
+                            <option value="none">Muted (Voice Only)</option>
+                        </select>
+                    </div>
                 </div>
                 <button class="btn btn-primary" onclick="generateVideo()">
-                    <i class="fas fa-film"></i> Generate Video
+                    <i class="fas fa-film"></i> Generate Trending Reel
                 </button>
                 <div id="videoGenerateResult" style="margin-top: 12px; color: var(--text-secondary);"></div>
             </div>
             <div class="card">
-                <h3><i class="fas fa-play-circle"></i> Generated Video</h3>
+                <h3><i class="fas fa-play-circle"></i> 3. Generated Reel Preview</h3>
                 <p id="videoTaskStatus" style="color: var(--text-secondary); margin-bottom: 12px;">No video task yet.</p>
                 <video id="generatedVideoPlayer" controls style="width:100%; max-height:520px; background:#000; border-radius:10px; display:none;"></video>
             </div>
             <div class="card">
-                <h3><i class="fab fa-instagram"></i> Publish Video</h3>
+                <h3><i class="fab fa-instagram"></i> 4. Publish Reel to Instagram</h3>
                 <div class="setting-item" style="margin-bottom: 12px;">
-                    <label for="videoCaption">Caption (optional)</label>
-                    <textarea id="videoCaption" rows="4" placeholder="If empty, description.txt caption will be used"></textarea>
+                    <label for="videoCaption">Viral Reels Caption & Hashtags (Auto-generated with script)</label>
+                    <textarea id="videoCaption" rows="6" placeholder="If empty, description.txt viral caption will be used"></textarea>
                 </div>
                 <button class="btn btn-primary" id="publishVideoBtn" onclick="publishVideoToInstagram()" disabled>
-                    <i class="fas fa-paper-plane"></i> Publish Video to Instagram
+                    <i class="fas fa-paper-plane"></i> Publish Reel to Instagram
                 </button>
                 <div id="videoPublishResult" style="margin-top: 12px; color: var(--text-secondary);"></div>
             </div>

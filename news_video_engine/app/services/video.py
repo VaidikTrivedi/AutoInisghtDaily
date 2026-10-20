@@ -623,35 +623,41 @@ def combine_videos(
                 if clip_ratio == video_ratio:
                     clip = clip.resized(new_size=(video_width, video_height))
                 else:
-                    if clip_ratio > video_ratio:
-                        scale_factor = video_width / clip_w
+                    # Full-bleed center-crop to fill 9:16 vertical screen without black letterbox bars
+                    scale_factor = max(video_width / clip_w, video_height / clip_h)
+                    new_width = max(video_width, int(round(clip_w * scale_factor)))
+                    new_height = max(video_height, int(round(clip_h * scale_factor)))
+
+                    clip_resized = clip.resized(new_size=(new_width, new_height))
+                    if hasattr(clip_resized, "cropped"):
+                        x1 = max(0, (new_width - video_width) // 2)
+                        y1 = max(0, (new_height - video_height) // 2)
+                        clip = clip_resized.cropped(
+                            x1=x1, y1=y1, x2=x1 + video_width, y2=y1 + video_height
+                        )
                     else:
-                        scale_factor = video_height / clip_h
-
-                    new_width = int(clip_w * scale_factor)
-                    new_height = int(clip_h * scale_factor)
-
-                    background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
-                    clip_resized = clip.resized(new_size=(new_width, new_height)).with_position("center")
-                    clip = CompositeVideoClip([background, clip_resized])
+                        background = ColorClip(size=(video_width, video_height), color=(0, 0, 0)).with_duration(clip_duration)
+                        clip = CompositeVideoClip([background, clip_resized.with_position("center")], size=(video_width, video_height))
                     
             shuffle_side = random.choice(["left", "right", "top", "bottom"])
+            # Snappy transition duration (0.18s for fast cuts instead of 1.0s black screen gap)
+            fade_dur = min(0.18, max(0.1, float(max_clip_duration) * 0.06))
             if transition_value in (None, VideoTransitionMode.none.value):
                 clip = clip
             elif transition_value == VideoTransitionMode.fade_in.value:
-                clip = video_effects.fadein_transition(clip, 1)
+                clip = video_effects.fadein_transition(clip, fade_dur) if i > 0 else clip
             elif transition_value == VideoTransitionMode.fade_out.value:
-                clip = video_effects.fadeout_transition(clip, 1)
+                clip = video_effects.fadeout_transition(clip, fade_dur)
             elif transition_value == VideoTransitionMode.slide_in.value:
-                clip = video_effects.slidein_transition(clip, 1, shuffle_side)
+                clip = video_effects.slidein_transition(clip, fade_dur, shuffle_side) if i > 0 else clip
             elif transition_value == VideoTransitionMode.slide_out.value:
-                clip = video_effects.slideout_transition(clip, 1, shuffle_side)
+                clip = video_effects.slideout_transition(clip, fade_dur, shuffle_side)
             elif transition_value == VideoTransitionMode.shuffle.value:
                 transition_funcs = [
-                    lambda c: video_effects.fadein_transition(c, 1),
-                    lambda c: video_effects.fadeout_transition(c, 1),
-                    lambda c: video_effects.slidein_transition(c, 1, shuffle_side),
-                    lambda c: video_effects.slideout_transition(c, 1, shuffle_side),
+                    lambda c: video_effects.fadein_transition(c, fade_dur),
+                    lambda c: video_effects.fadeout_transition(c, fade_dur),
+                    lambda c: video_effects.slidein_transition(c, fade_dur, shuffle_side),
+                    lambda c: video_effects.slideout_transition(c, fade_dur, shuffle_side),
                 ]
                 shuffle_transition = random.choice(transition_funcs)
                 clip = shuffle_transition(clip)
@@ -812,19 +818,125 @@ def _rounded_subtitle_background_clip(
     width: int,
     height: int,
     color: str,
-    alpha: int = 140,
-    radius: int = 16,
+    alpha: int = 205,
+    radius: int = 22,
 ) -> ImageClip:
     rgb = _hex_to_rgb(color)
     safe_alpha = max(0, min(255, int(alpha)))
     img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
+    r = max(0, int(radius))
     draw.rounded_rectangle(
         [0, 0, max(0, width - 1), max(0, height - 1)],
-        radius=max(0, int(radius)),
+        radius=r,
         fill=(rgb[0], rgb[1], rgb[2], safe_alpha),
+        outline=(255, 255, 255, 65) if r > 0 else None,
+        width=2 if r > 0 else 0,
     )
     return ImageClip(np.array(img), transparent=True)
+
+
+def _create_trending_broadcast_overlay_clip(
+    video_width: int,
+    video_height: int,
+    subject: str,
+    duration: float,
+    font_path: str = "",
+) -> ImageClip:
+    """
+    Build a single pre-rendered RGBA broadcast overlay for Instagram Reels:
+    1. Subtle top & lower-third dark vignette gradients so captions stay 100% readable on bright footage.
+    2. A sleek 'BREAKING / LIVE BRIEF' header pill in the upper safe zone (y ~ 6.5% height).
+    """
+    overlay = np.zeros((video_height, video_width, 4), dtype=np.uint8)
+
+    # Top subtle gradient (0 -> 15% height)
+    top_h = int(video_height * 0.15)
+    if top_h > 0:
+        top_alphas = np.linspace(110, 0, top_h, dtype=np.uint8)
+        overlay[:top_h, :, 3] = top_alphas[:, None]
+
+    # Bottom readability vignette (58% -> 100% height)
+    bot_start = int(video_height * 0.58)
+    bot_h = video_height - bot_start
+    if bot_h > 0:
+        bot_alphas = np.linspace(0, 165, bot_h, dtype=np.uint8)
+        overlay[bot_start:, :, 3] = bot_alphas[:, None]
+
+    img = Image.fromarray(overlay, mode="RGBA")
+    draw = ImageDraw.Draw(img)
+
+    banner_text = (subject or "DAILY NEWS BRIEFING").strip().upper()
+    if len(banner_text) > 32:
+        words = banner_text.split()
+        trimmed = []
+        for w in words:
+            candidate = " ".join(trimmed + [w])
+            if len(candidate) <= 30:
+                trimmed.append(w)
+            else:
+                break
+        banner_text = " ".join(trimmed) if trimmed else banner_text[:30].rstrip()
+
+    badge_font_size = max(20, int(video_width * 0.025))
+    try:
+        resolved_font = font_path if (font_path and os.path.exists(font_path)) else os.path.join(utils.font_dir(), "Montserrat-Bold.ttf")
+        if not os.path.exists(resolved_font):
+            resolved_font = os.path.join(utils.font_dir(), "BeVietnamPro-Bold.ttf")
+        badge_font = ImageFont.truetype(resolved_font, badge_font_size)
+    except Exception:
+        badge_font = ImageFont.load_default()
+
+    tag_label = "BREAKING"
+    tag_bbox = draw.textbbox((0, 0), tag_label, font=badge_font)
+    sub_bbox = draw.textbbox((0, 0), banner_text, font=badge_font)
+
+    dot_size = max(10, int(badge_font_size * 0.42))
+    dot_gap = 10
+    tag_text_w = tag_bbox[2] - tag_bbox[0]
+    tag_w = dot_size + dot_gap + tag_text_w + 38
+    sub_w = (sub_bbox[2] - sub_bbox[0]) + 40
+    pill_h = max(tag_bbox[3] - tag_bbox[1], sub_bbox[3] - sub_bbox[1]) + 24
+    total_w = min(int(video_width * 0.92), tag_w + sub_w)
+
+    x0 = (video_width - total_w) // 2
+    y0 = int(video_height * 0.062)
+    x1 = x0 + total_w
+    y1 = y0 + pill_h
+    radius = pill_h // 2
+
+    # Outer dark glass pill
+    draw.rounded_rectangle(
+        [x0, y0, x1, y1],
+        radius=radius,
+        fill=(15, 23, 42, 220),
+        outline=(255, 255, 255, 80),
+        width=2,
+    )
+    # Left red breaking badge
+    draw.rounded_rectangle(
+        [x0, y0, min(x1, x0 + tag_w), y1],
+        radius=radius,
+        fill=(225, 29, 72, 245),
+    )
+
+    content_w = dot_size + dot_gap + tag_text_w
+    start_x = x0 + (tag_w - content_w) // 2
+    dot_y0 = y0 + (pill_h - dot_size) // 2
+    draw.ellipse(
+        [start_x, dot_y0, start_x + dot_size, dot_y0 + dot_size],
+        fill=(255, 255, 255, 255),
+    )
+
+    tag_tx = start_x + dot_size + dot_gap - tag_bbox[0]
+    tag_ty = y0 + (pill_h - (tag_bbox[3] - tag_bbox[1])) // 2 - tag_bbox[1]
+    draw.text((tag_tx, tag_ty), tag_label, font=badge_font, fill=(255, 255, 255, 255))
+
+    sub_tx = x0 + tag_w + (sub_w - (sub_bbox[2] - sub_bbox[0])) // 2 - sub_bbox[0]
+    sub_ty = y0 + (pill_h - (sub_bbox[3] - sub_bbox[1])) // 2 - sub_bbox[1]
+    draw.text((sub_tx, sub_ty), banner_text, font=badge_font, fill=(255, 255, 255, 255))
+
+    return ImageClip(np.array(img), transparent=True).with_duration(duration)
 
 
 def _get_visible_center_position(
@@ -1014,7 +1126,7 @@ def generate_video(
                 width=box_w,
                 height=clip_h,
                 color=bg_color,
-                alpha=140,
+                alpha=205,
                 radius=radius,
             )
             text_position = _get_visible_center_position(text_clip, box_w, clip_h)
@@ -1112,7 +1224,20 @@ def generate_video(
         for item in sub.subtitles:
             clip = create_text_clip(subtitle_item=item)
             text_clips.append(clip)
-        video_clip = CompositeVideoClip([video_clip, *text_clips])
+        overlay_layers = [video_clip]
+        try:
+            hud_clip = _create_trending_broadcast_overlay_clip(
+                video_width=video_width,
+                video_height=video_height,
+                subject=params.video_subject,
+                duration=video_clip.duration,
+                font_path=font_path,
+            )
+            overlay_layers.append(hud_clip)
+        except Exception as e:
+            logger.warning(f"failed to create broadcast HUD overlay: {e}")
+        overlay_layers.extend(text_clips)
+        video_clip = CompositeVideoClip(overlay_layers)
 
     bgm_file = get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
     if bgm_file:

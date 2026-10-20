@@ -32,7 +32,7 @@ instabot==0.117.0
 # AI/LLM clients
 openai==2.43.0
 ollama==0.6.1
-edge-tts==7.2.7
+edge-tts==7.3.1
 faster-whisper==1.1.0
 google-genai==2.11.0
 dashscope==1.20.14

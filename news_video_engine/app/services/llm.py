@@ -356,6 +356,8 @@ def _generate_response(prompt: str) -> str:
         client = OpenAI(
             api_key=api_key,
             base_url=base_url,
+            timeout=20.0,
+            max_retries=1,
         )
 
         response = client.chat.completions.create(
@@ -554,6 +556,92 @@ def _strip_code_fence(text: str) -> str:
     return t.strip()
 
 
+_VISUAL_TOPIC_MAP = (
+    (("tesla", "roadster", "electric car", "automotive", "car"), "electric sports car"),
+    (("spacex", "rocket", "aerospace", "flying", "aerial"), "rocket launch space"),
+    (("openai", "gpt", "ai", "artificial intelligence", "algorithm"), "artificial intelligence technology"),
+    (("academic", "research", "life sciences", "scientist", "biological", "lab"), "scientist laboratory research"),
+    (("netflix", "disney", "streaming", "cinema", "entertainment", "chief content"), "streaming television screen"),
+    (("cricket", "ipl", "mumbai indians", "rajasthan royals", "pandya", "jaiswal"), "cricket stadium match"),
+    (("soccer", "football", "fifa", "player", "trophy", "award"), "soccer stadium match"),
+    (("solar storm", "sun", "space weather", "astronomy", "orbit"), "solar flare space"),
+    (("court", "law", "legal", "civil code", "marriage", "policy", "government"), "courthouse gavel law"),
+    (("finance", "market", "stock", "trade", "economy", "bank", "billion"), "stock market trading"),
+    (("school", "student", "teacher", "campus", "education", "university"), "school classroom building"),
+    (("cyber", "hacker", "security", "data", "software", "chip", "computer"), "data center servers"),
+)
+
+_FALLBACK_GENERIC_VISUALS = [
+    "breaking news studio",
+    "futuristic technology interface",
+    "global city skyline",
+    "stock market screens",
+    "digital network data",
+    "modern corporate office",
+    "satellite earth space",
+    "smartphone social media",
+]
+
+
+def _extract_fallback_visual_terms_from_script(
+    video_subject: str,
+    video_script: str,
+    amount: int = 8,
+) -> List[str]:
+    """Deterministically extract chronological, concrete stock-video search terms from a script."""
+    amount = max(1, int(amount or 8))
+    sentences = [
+        s.strip()
+        for s in re.split(r"(?<=[.!?])\s+", str(video_script or "").strip())
+        if s.strip()
+    ]
+    terms: List[str] = []
+    for sentence in sentences:
+        # Remove open-loop tease clauses (e.g. "and wait until you hear...") so sentence 1 matches Story 1
+        clean_sentence = re.sub(
+            r",?\s*and\s+wait\s+until\s+you\s+hear.*$",
+            "",
+            sentence,
+            flags=re.IGNORECASE,
+        )
+        lower = clean_sentence.lower()
+        # Skip pure CTA closing sentences if we already have enough story terms
+        if any(p in lower for p in ("drop your take", "drop a comment", "send this to a friend", "follow for tomorrow")) and len(terms) >= 3:
+            continue
+        matched_for_sentence = []
+        for keywords, visual_term in _VISUAL_TOPIC_MAP:
+            if any(kw in lower for kw in keywords):
+                if visual_term not in terms:
+                    matched_for_sentence.append(visual_term)
+        if matched_for_sentence:
+            terms.append(matched_for_sentence[0])
+        else:
+            words = [
+                w.lower()
+                for w in re.findall(r"[A-Za-z]{4,}", sentence)
+                if w.lower() not in {
+                    "stop", "scrolling", "because", "wait", "until", "hear", "final",
+                    "story", "list", "next", "meanwhile", "another", "major", "shift",
+                    "here", "wild", "twist", "which", "these", "stories", "shocked",
+                    "most", "drop", "your", "take", "comments", "send", "this", "friend",
+                    "needs", "stay", "updated", "welcome", "daily", "news", "briefing",
+                    "making", "headlines", "today", "nearly", "decade", "after", "before",
+                }
+            ]
+            if words:
+                candidate = " ".join(words[:2])
+                if candidate not in terms:
+                    terms.append(candidate)
+
+    for fallback_term in _FALLBACK_GENERIC_VISUALS:
+        if len(terms) >= amount:
+            break
+        if fallback_term not in terms:
+            terms.append(fallback_term)
+
+    return terms[:amount]
+
+
 def generate_terms(
     video_subject: str,
     video_script: str,
@@ -563,22 +651,32 @@ def generate_terms(
     if match_script_order:
         goal = (
             f"Generate {amount} chronological stock-video search terms that follow "
-            "the order of topics in the video script."
+            "the exact order of topics in the video script."
+        )
+        subject_rule = (
+            "2. each search term must consist of 2-3 concrete, visual English words "
+            "that can be found on Pexels stock video (e.g. 'electric sports car', "
+            "'streaming television studio', 'cricket stadium crowd', 'scientist laboratory', "
+            "'solar flare space'). NEVER use obscure person names, acronyms, or abstract "
+            "policy names."
         )
         ordering_rule = (
-            "6. keep the terms in the same order as the script narration; "
-            "earlier terms must describe earlier visual moments."
+            "6. keep the terms in strict chronological order matching the script narration; "
+            "earlier terms must describe earlier visual moments in the script."
         )
         example_terms = [
-            "opening visual topic",
-            *[f"script visual topic {index}" for index in range(2, max(amount, 1))],
-            "final visual topic",
+            "electric sports car",
+            *[f"visual topic {index}" for index in range(2, max(amount, 1))],
+            "solar flare space",
         ]
         output_example = json.dumps(example_terms[:amount], ensure_ascii=False)
     else:
         goal = (
             f"Generate {amount} search terms for stock videos, depending on the "
             "subject of a video."
+        )
+        subject_rule = (
+            "2. each search term should consist of 1-3 words, always add the main subject of the video."
         )
         ordering_rule = ""
         output_example = (
@@ -594,9 +692,9 @@ def generate_terms(
 
 ## Constrains:
 1. the search terms are to be returned as a json-array of strings.
-2. each search term should consist of 1-3 words, always add the main subject of the video.
+{subject_rule}
 3. you must only return the json-array of strings. you must not return anything else. you must not return the script.
-4. the search terms must be related to the subject of the video.
+4. the search terms must be visually related to the scenes described in the video script.
 5. reply with english search terms only.
 {ordering_rule}
 
@@ -617,17 +715,19 @@ Please note that you must use English for generating video search terms; Chinese
 
     search_terms = []
     response = ""
-    for i in range(_max_retries):
+    term_retries = 2 if match_script_order else _max_retries
+    for i in range(term_retries):
         try:
             response = _generate_response(prompt)
             if "Error: " in response:
-                logger.error(f"failed to generate video script: {response}")
-                return response
+                logger.warning(f"LLM generate_terms returned error ({response}), falling back to script visual term extractor.")
+                break
             search_terms = json.loads(_strip_code_fence(response))
             if not isinstance(search_terms, list) or not all(
                 isinstance(term, str) for term in search_terms
             ):
                 logger.error("response is not a list of strings.")
+                search_terms = []
                 continue
 
         except Exception as e:
@@ -636,7 +736,9 @@ Please note that you must use English for generating video search terms; Chinese
                 match = re.search(r"\[.*]", response, re.DOTALL)
                 if match:
                     try:
-                        search_terms = json.loads(match.group())
+                        parsed = json.loads(match.group())
+                        if isinstance(parsed, list) and all(isinstance(t, str) for t in parsed):
+                            search_terms = parsed
                     except Exception as e:
                         logger.warning(f"failed to generate video terms: {str(e)}")
 
@@ -645,7 +747,15 @@ Please note that you must use English for generating video search terms; Chinese
         if i < _max_retries:
             logger.warning(f"failed to generate video terms, trying again... {i + 1}")
 
-    logger.success(f"completed: \n{search_terms}")
+    if not search_terms or not isinstance(search_terms, list):
+        search_terms = _extract_fallback_visual_terms_from_script(
+            video_subject=video_subject,
+            video_script=video_script,
+            amount=amount,
+        )
+        logger.info(f"using fallback visual search terms: {search_terms}")
+    else:
+        logger.success(f"completed: \n{search_terms}")
     return search_terms
 
 
