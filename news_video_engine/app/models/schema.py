@@ -72,9 +72,9 @@ class VideoParams(BaseModel):
     video_subject: str
     video_script: str = ""  # Script used to generate the video
     video_terms: Optional[str | list] = None  # Keywords used to generate the video
-    video_aspect: Optional[VideoAspect] = VideoAspect.portrait.value
-    video_concat_mode: Optional[VideoConcatMode] = VideoConcatMode.sequential.value
-    video_transition_mode: Optional[VideoTransitionMode] = VideoTransitionMode.fade_in.value
+    video_aspect: Optional[VideoAspect | str] = VideoAspect.portrait
+    video_concat_mode: Optional[VideoConcatMode | str] = VideoConcatMode.sequential
+    video_transition_mode: Optional[VideoTransitionMode | str] = VideoTransitionMode.fade_in
     video_clip_duration: Optional[int] = 3
     match_materials_to_script: bool = True
     video_count: Optional[int] = 1
@@ -209,7 +209,7 @@ class TaskVideoRequest(VideoParams, BaseModel):
 class ScriptVideoRequest(BaseModel):
     video_script: str = Field(default="", max_length=8000)
     video_subject: str = Field(default="Daily News Update", max_length=500)
-    video_aspect: Optional[VideoAspect] = VideoAspect.portrait.value
+    video_aspect: Optional[VideoAspect | str] = VideoAspect.portrait
     video_count: Optional[int] = 1
 
 
@@ -237,7 +237,7 @@ class TaskResponse(BaseResponse):
     class TaskResponseData(BaseModel):
         task_id: str
 
-    data: TaskResponseData
+    data: Optional[TaskResponseData] = None
 
     class Config:
         json_schema_extra = {

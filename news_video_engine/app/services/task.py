@@ -78,7 +78,7 @@ def save_script_data(task_id, video_script, video_terms, params):
     }
 
     with open(script_file, "w", encoding="utf-8") as f:
-        f.write(utils.to_json(script_data))
+        f.write(utils.to_json(script_data) or "")
 
 
 def resolve_custom_audio_file(task_id: str, custom_audio_file: str | None) -> str:
@@ -202,7 +202,7 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
         return ""
 
     subtitle_fallback = False
-    if subtitle_provider == "edge":
+    if subtitle_provider == "edge" and sub_maker is not None:
         voice.create_subtitle(
             text=video_script, sub_maker=sub_maker, subtitle_file=subtitle_path
         )
@@ -293,7 +293,7 @@ def generate_final_videos(
         )
 
         _progress += 50 / params.video_count / 2
-        sm.state.update_task(task_id, progress=_progress)
+        sm.state.update_task(task_id, progress=int(_progress))
 
         final_video_path = path.join(utils.task_dir(task_id), f"final-{index}.mp4")
 
@@ -307,7 +307,7 @@ def generate_final_videos(
         )
 
         _progress += 50 / params.video_count / 2
-        sm.state.update_task(task_id, progress=_progress)
+        sm.state.update_task(task_id, progress=int(_progress))
 
         final_video_paths.append(final_video_path)
         combined_video_paths.append(combined_video_path)

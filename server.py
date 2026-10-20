@@ -583,7 +583,7 @@ async def generate_video_with_money_printer(http_request: Request, request: Gene
         resolved_terms = request.video_terms
         if not resolved_terms:
             try:
-                summaries = _load_summaries_for_script()
+                summaries = summaries_cache or _load_today_summaries_from_file() or _load_summaries_from_file(require_today=False)
                 if summaries:
                     resolved_terms = generate_trending_reel_metadata(summaries, script=script).get("video_terms")
             except Exception:

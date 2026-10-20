@@ -53,7 +53,10 @@ def is_enabled() -> bool:
 def _client():
     # Lazy import + rotated key reuse mirrors the other providers in
     # material.py (get_api_key rotates across configured keys).
-    from twelvelabs import TwelveLabs
+    import importlib
+
+    tl_module = importlib.import_module("twelvelabs")
+    TwelveLabs = getattr(tl_module, "TwelveLabs")
 
     api_key = material.get_api_key("twelvelabs_api_keys")
     return TwelveLabs(api_key=api_key)
@@ -151,7 +154,10 @@ def analyze_clip(
         return None
     model = model or config.app.get("twelvelabs_pegasus_model", DEFAULT_PEGASUS_MODEL)
     try:
-        from twelvelabs.types import VideoContext_Url
+        import importlib
+
+        tl_types = importlib.import_module("twelvelabs.types")
+        VideoContext_Url = getattr(tl_types, "VideoContext_Url")
 
         client = _client()
         resp = client.analyze(

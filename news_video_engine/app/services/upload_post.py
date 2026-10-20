@@ -18,7 +18,7 @@ class UploadPostService:
         self.api_key = config.app.get("upload_post_api_key", "")
         self.username = config.app.get("upload_post_username", "")
         self.enabled = config.app.get("upload_post_enabled", False)
-        self.platforms = config.app.get("upload_post_platforms", ["tiktok", "instagram"])
+        self.platforms: list[str] = list(config.app.get("upload_post_platforms") or ["tiktok", "instagram"])
         self.auto_upload = config.app.get("upload_post_auto_upload", False)
         self.youtube_privacy_status = config.app.get("upload_post_youtube_privacy_status", "public")
 
@@ -29,7 +29,7 @@ class UploadPostService:
         self,
         video_path: str,
         title: str,
-        platforms: Optional[list] = None,
+        platforms: Optional[list[str]] = None,
         privacy_level: str = "PUBLIC_TO_EVERYONE",
         youtube_extra: Optional[dict] = None,
     ) -> dict:
@@ -37,14 +37,13 @@ class UploadPostService:
             logger.warning("Upload-Post is not configured. Skipping cross-post.")
             return {"success": False, "error": "Upload-Post not configured"}
 
-        if platforms is None:
-            platforms = self.platforms
+        target_platforms: list[str] = list(platforms if platforms is not None else self.platforms)
 
         if not os.path.exists(video_path):
             logger.error(f"Video file not found: {video_path}")
             return {"success": False, "error": f"Video file not found: {video_path}"}
 
-        logger.info(f"Cross-posting video to {', '.join(platforms)} via Upload-Post...")
+        logger.info(f"Cross-posting video to {', '.join(target_platforms)} via Upload-Post...")
 
         try:
             with open(video_path, 'rb') as video_file:
@@ -56,10 +55,10 @@ class UploadPostService:
                     ('privacy_level', privacy_level),
                 ]
 
-                for platform in platforms:
+                for platform in target_platforms:
                     data.append(('platform[]', platform))
 
-                if youtube_extra and any(p.startswith("youtube") for p in platforms):
+                if youtube_extra and any(p.startswith("youtube") for p in target_platforms):
                     if "youtube_title" in youtube_extra:
                         data.append(('youtube_title', youtube_extra["youtube_title"][:100]))
                     if "youtube_description" in youtube_extra:

@@ -10,31 +10,19 @@ import tempfile
 import unicodedata
 from contextlib import redirect_stdout
 from functools import lru_cache
-from typing import List
+from typing import Any, List, cast
 from loguru import logger
 import numpy as np
-try:
-    from moviepy import (
-        AudioFileClip,
-        ColorClip,
-        CompositeAudioClip,
-        CompositeVideoClip,
-        ImageClip,
-        TextClip,
-        VideoFileClip,
-        afx,
-    )
-except ImportError:  # moviepy<2 compatibility
-    from moviepy.editor import (
-        AudioFileClip,
-        ColorClip,
-        CompositeAudioClip,
-        CompositeVideoClip,
-        ImageClip,
-        TextClip,
-        VideoFileClip,
-        afx,
-    )
+from moviepy import (
+    AudioFileClip,
+    ColorClip,
+    CompositeAudioClip,
+    CompositeVideoClip,
+    ImageClip,
+    TextClip,
+    VideoFileClip,
+    afx,
+)
 from moviepy.video.tools.subtitles import SubtitlesClip
 from PIL import Image, ImageDraw, ImageFont
 
@@ -68,7 +56,7 @@ class SubClippedVideoClip:
         self.height = height
         self.source_file_path = source_file_path or file_path
         if duration is None:
-            self.duration = end_time - start_time
+            self.duration = (end_time or 0) - (start_time or 0)
         else:
             self.duration = duration
 
@@ -534,9 +522,9 @@ def combine_videos(
     combined_video_path: str,
     video_paths: List[str],
     audio_file: str,
-    video_aspect: VideoAspect = VideoAspect.portrait,
-    video_concat_mode: VideoConcatMode = VideoConcatMode.random,
-    video_transition_mode: VideoTransitionMode = None,
+    video_aspect: VideoAspect | str = VideoAspect.portrait,
+    video_concat_mode: VideoConcatMode | str = VideoConcatMode.random,
+    video_transition_mode: VideoTransitionMode | str | None = None,
     max_clip_duration: int = 5,
     threads: int = 2,
 ) -> str:
@@ -557,6 +545,7 @@ def combine_videos(
     output_dir = os.path.dirname(combined_video_path)
 
     aspect = VideoAspect(video_aspect)
+    concat_mode_enum = VideoConcatMode(video_concat_mode)
     video_width, video_height = aspect.to_resolution()
 
     processed_clips = []
@@ -586,12 +575,12 @@ def combine_videos(
                 )
 
             start_time = end_time
-            if video_concat_mode.value == VideoConcatMode.sequential.value:
+            if concat_mode_enum.value == VideoConcatMode.sequential.value:
                 break
 
     subclipped_items = _prioritize_unique_source_clips(
         subclipped_items=subclipped_items,
-        concat_mode=video_concat_mode,
+        concat_mode=concat_mode_enum,
     )
         
     logger.debug(f"total subclipped items: {len(subclipped_items)}")
@@ -960,8 +949,8 @@ def _get_visible_center_position(
         if text_clip.mask is None:
             return x, y
 
-        mask_frame = text_clip.mask.get_frame(0)
-        ys, _ = np.where(mask_frame > 0.01)
+        mask_frame: Any = text_clip.mask.get_frame(0)
+        ys, _ = np.where(np.asarray(mask_frame) > 0.01)
         if len(ys) == 0:
             return x, y
 
@@ -1061,10 +1050,10 @@ def generate_video(
 
         logger.info(f"  ⑤ font: {font_path}")
 
-    def resolve_subtitle_background_color():
+    def resolve_subtitle_background_color() -> str | None:
         if isinstance(params.text_background_color, bool):
             return "#000000" if params.text_background_color else None
-        return params.text_background_color
+        return str(params.text_background_color) if params.text_background_color else None
 
     def create_text_clip(subtitle_item):
         params.font_size = int(params.font_size)
@@ -1072,6 +1061,7 @@ def generate_video(
         phrase = subtitle_item[1]
         max_width = video_width * 0.9
         bg_color = resolve_subtitle_background_color()
+        fore_color = params.text_fore_color or "#FFFFFF"
         rounded_bg_enabled = bool(
             getattr(params, "rounded_subtitle_background", False) and bg_color
         )
@@ -1093,7 +1083,7 @@ def generate_video(
         )
         clip_h = int(txt_height + vertical_padding + (interline * line_count))
 
-        if rounded_bg_enabled:
+        if rounded_bg_enabled and bg_color:
             try:
                 font = ImageFont.truetype(font_path, params.font_size)
                 text_w = max(
@@ -1112,7 +1102,7 @@ def generate_video(
                 text=wrapped_txt,
                 font=font_path,
                 font_size=params.font_size,
-                color=params.text_fore_color,
+                color=fore_color,
                 bg_color=None,
                 stroke_color=params.stroke_color,
                 stroke_width=params.stroke_width,
@@ -1143,7 +1133,7 @@ def generate_video(
                 text=wrapped_txt,
                 font=font_path,
                 font_size=params.font_size,
-                color=params.text_fore_color,
+                color=fore_color,
                 bg_color=None,
                 stroke_color=params.stroke_color,
                 stroke_width=params.stroke_width,
@@ -1174,7 +1164,7 @@ def generate_video(
                 text=wrapped_txt,
                 font=font_path,
                 font_size=params.font_size,
-                color=params.text_fore_color,
+                color=fore_color,
                 bg_color=None,
                 stroke_color=params.stroke_color,
                 stroke_width=params.stroke_width,
@@ -1205,8 +1195,9 @@ def generate_video(
         return _clip
 
     video_clip = _open_video_clip_quietly(video_path)
+    voice_vol = float(params.voice_volume if params.voice_volume is not None else 1.0)
     audio_clip = AudioFileClip(audio_path).with_effects(
-        [afx.MultiplyVolume(params.voice_volume)]
+        cast(Any, [afx.MultiplyVolume(voice_vol)])
     )
 
     def make_textclip(text):
@@ -1224,7 +1215,7 @@ def generate_video(
         for item in sub.subtitles:
             clip = create_text_clip(subtitle_item=item)
             text_clips.append(clip)
-        overlay_layers = [video_clip]
+        overlay_layers: list[Any] = [video_clip]
         try:
             hud_clip = _create_trending_broadcast_overlay_clip(
                 video_width=video_width,
@@ -1239,15 +1230,19 @@ def generate_video(
         overlay_layers.extend(text_clips)
         video_clip = CompositeVideoClip(overlay_layers)
 
-    bgm_file = get_bgm_file(bgm_type=params.bgm_type, bgm_file=params.bgm_file)
+    bgm_file = get_bgm_file(bgm_type=params.bgm_type or "", bgm_file=params.bgm_file or "")
     if bgm_file:
         try:
+            bgm_vol = float(params.bgm_volume if params.bgm_volume is not None else 0.12)
             bgm_clip = AudioFileClip(bgm_file).with_effects(
-                [
-                    afx.MultiplyVolume(params.bgm_volume),
-                    afx.AudioFadeOut(3),
-                    afx.AudioLoop(duration=video_clip.duration),
-                ]
+                cast(
+                    Any,
+                    [
+                        afx.MultiplyVolume(bgm_vol),
+                        afx.AudioFadeOut(3),
+                        afx.AudioLoop(duration=video_clip.duration),
+                    ],
+                )
             )
             audio_clip = CompositeAudioClip([audio_clip, bgm_clip])
         except Exception as e:

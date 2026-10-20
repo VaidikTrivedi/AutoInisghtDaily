@@ -2,27 +2,28 @@ import ast
 import copy
 import threading
 from abc import ABC, abstractmethod
+from typing import Any
 
 from app.config import config
 from app.models import const
 
 
-def _normalize_progress(progress: int) -> int:
+def _normalize_progress(progress: int | float) -> int:
     return min(int(progress), 100)
 
 
 # Base class for state management
 class BaseState(ABC):
     @abstractmethod
-    def update_task(self, task_id: str, state: int, progress: int = 0, **kwargs):
+    def update_task(self, task_id: str, state: int = const.TASK_STATE_PROCESSING, progress: int = 0, **kwargs):
         pass
 
     @abstractmethod
-    def get_task(self, task_id: str):
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
         pass
 
     @abstractmethod
-    def get_all_tasks(self, page: int, page_size: int):
+    def get_all_tasks(self, page: int, page_size: int) -> tuple[list[dict[str, Any]], int]:
         pass
 
 
@@ -91,7 +92,8 @@ class RedisState(BaseState):
         cursor = 0
         total = 0
         while True:
-            cursor, keys = self._redis.scan(cursor, count=page_size)
+            scan_result: Any = self._redis.scan(cursor, count=page_size)
+            cursor, keys = scan_result
             batch_start = total
             batch_size = len(keys)
             total += batch_size
@@ -100,7 +102,7 @@ class RedisState(BaseState):
                 slice_start = max(0, start - batch_start)
                 slice_end = min(batch_size, end - batch_start)
                 for key in keys[slice_start:slice_end]:
-                    task_data = self._redis.hgetall(key)
+                    task_data: Any = self._redis.hgetall(key)
                     task = {
                         k.decode("utf-8"): self._convert_to_original_type(v)
                         for k, v in task_data.items()
@@ -130,8 +132,8 @@ class RedisState(BaseState):
         for field, value in fields.items():
             self._redis.hset(task_id, field, str(value))
 
-    def get_task(self, task_id: str):
-        task_data = self._redis.hgetall(task_id)
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        task_data: Any = self._redis.hgetall(task_id)
         if not task_data:
             return None
 

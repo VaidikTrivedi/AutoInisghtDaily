@@ -80,7 +80,7 @@ def create(audio_file, subtitle_file: str = ""):
 
     for segment in segments:
         words_idx = 0
-        words_len = len(segment.words)
+        words_len = len(segment.words) if segment.words else 0
 
         seg_start = 0
         seg_end = 0

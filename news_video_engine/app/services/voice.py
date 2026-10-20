@@ -12,7 +12,7 @@ import threading
 import time
 import unicodedata
 from datetime import datetime
-from typing import Union
+from typing import Any, Union
 from xml.sax.saxutils import escape, unescape
 
 import edge_tts
@@ -454,7 +454,7 @@ def ensure_file_path_exists(file_path: str) -> None:
         os.makedirs(dir_path, exist_ok=True)
 
 
-def ensure_legacy_submaker_fields(sub_maker: SubMaker) -> SubMaker:
+def ensure_legacy_submaker_fields(sub_maker: Any) -> Any:
     """
     为项目里仍然沿用旧字幕结构的调用方补齐兼容字段。
 
@@ -463,14 +463,14 @@ def ensure_legacy_submaker_fields(sub_maker: SubMaker) -> SubMaker:
     避免升级 edge_tts 后这些非 edge 路径被连带破坏。
     """
     if not hasattr(sub_maker, "subs"):
-        sub_maker.subs = []
+        setattr(sub_maker, "subs", [])
     if not hasattr(sub_maker, "offset"):
-        sub_maker.offset = []
+        setattr(sub_maker, "offset", [])
     return sub_maker
 
 
 def populate_legacy_submaker_with_full_text(
-    sub_maker: SubMaker, text: str, audio_duration_seconds: float
+    sub_maker: Any, text: str, audio_duration_seconds: float
 ) -> SubMaker:
     """
     用整段文本填充项目历史沿用的 `subs/offset` 字幕结构。
@@ -550,13 +550,14 @@ def create_edge_tts_communicate(
     因此这里先根据构造函数签名探测当前版本支持的参数，再决定是否传入
     `boundary`，让同一份代码同时兼容旧版和新版依赖。
     """
-    communicate_kwargs = {"rate": rate_str}
     communicate_signature = inspect.signature(edge_tts.Communicate)
 
     if "boundary" in communicate_signature.parameters:
-        communicate_kwargs["boundary"] = "WordBoundary"
+        return edge_tts.Communicate(
+            text, voice_name, rate=rate_str, boundary="WordBoundary"
+        )
 
-    return edge_tts.Communicate(text, voice_name, **communicate_kwargs)
+    return edge_tts.Communicate(text, voice_name, rate=rate_str)
 
 
 def get_edge_tts_timeout_seconds() -> Union[float, None]:
@@ -796,12 +797,10 @@ def siliconflow_tts(
                     f.write(response.content)
 
                 sub_maker = ensure_legacy_submaker_fields(SubMaker())
+                audio_duration_100ns = 10000000
 
                 try:
-                    try:
-                        from moviepy import AudioFileClip
-                    except ImportError:  # moviepy<2 compatibility
-                        from moviepy.editor import AudioFileClip
+                    from moviepy import AudioFileClip
 
                     audio_clip = AudioFileClip(voice_file)
                     audio_duration = audio_clip.duration
@@ -838,14 +837,7 @@ def siliconflow_tts(
                 except Exception as e:
                     logger.warning(f"Failed to create accurate subtitles: {str(e)}")
                     sub_maker.subs = [text]
-                    sub_maker.offset = [
-                        (
-                            0,
-                            audio_duration_100ns
-                            if "audio_duration_100ns" in locals()
-                            else 10000000,
-                        )
-                    ]
+                    sub_maker.offset = [(0, audio_duration_100ns)]
 
                 logger.success(f"siliconflow tts succeeded: {voice_file}")
                 logger.debug(
@@ -927,7 +919,7 @@ def azure_tts_v2(
 
             sub_maker = ensure_legacy_submaker_fields(SubMaker())
 
-            def speech_synthesizer_word_boundary_cb(evt: speechsdk.SessionEventArgs):
+            def speech_synthesizer_word_boundary_cb(evt: Any):
                 # print('WordBoundary event:')
                 # print('\tBoundaryType: {}'.format(evt.boundary_type))
                 # print('\tAudioOffset: {}ms'.format((evt.audio_offset + 5000)))
@@ -973,18 +965,19 @@ def azure_tts_v2(
             )
 
             result = speech_synthesizer.speak_ssml_async(ssml).get()
-            if result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
+            if result and result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
                 logger.success(f"azure v2 speech synthesis succeeded: {voice_file}")
                 return sub_maker
-            elif result.reason == speechsdk.ResultReason.Canceled:
+            elif result and result.reason == speechsdk.ResultReason.Canceled:
                 cancellation_details = result.cancellation_details
-                logger.error(
-                    f"azure v2 speech synthesis canceled: {cancellation_details.reason}"
-                )
-                if cancellation_details.reason == speechsdk.CancellationReason.Error:
+                if cancellation_details:
                     logger.error(
-                        f"azure v2 speech synthesis error: {cancellation_details.error_details}"
+                        f"azure v2 speech synthesis canceled: {cancellation_details.reason}"
                     )
+                    if cancellation_details.reason == speechsdk.CancellationReason.Error:
+                        logger.error(
+                            f"azure v2 speech synthesis error: {cancellation_details.error_details}"
+                        )
             logger.info(f"completed, output file: {voice_file}")
         except Exception as e:
             logger.error(f"failed, error: {str(e)}")
@@ -1049,7 +1042,7 @@ def gemini_tts(
             return None
             
         audio_data = None
-        for part in response.candidates[0].content.parts:
+        for part in (response.candidates[0].content.parts or []):
             if hasattr(part, 'inline_data') and part.inline_data:
                 audio_data = part.inline_data.data
                 break
@@ -1846,9 +1839,10 @@ if __name__ == "__main__":
             sub_maker = azure_tts_v2(
                 text=text, voice_name=voice_name, voice_file=voice_file
             )
-            create_subtitle(sub_maker=sub_maker, text=text, subtitle_file=subtitle_file)
-            audio_duration = get_audio_duration(sub_maker)
-            print(f"voice: {voice_name}, audio duration: {audio_duration}s")
+            if sub_maker is not None:
+                create_subtitle(sub_maker=sub_maker, text=text, subtitle_file=subtitle_file)
+                audio_duration = get_audio_duration(sub_maker)
+                print(f"voice: {voice_name}, audio duration: {audio_duration}s")
 
     loop = asyncio.get_event_loop_policy().get_event_loop()
     try:

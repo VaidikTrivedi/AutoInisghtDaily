@@ -1,22 +1,19 @@
-try:
-    from moviepy import Clip, ColorClip, CompositeVideoClip, vfx
-except ImportError:  # moviepy<2 compatibility
-    from moviepy.editor import ColorClip, CompositeVideoClip, vfx
-    from moviepy.video.VideoClip import VideoClip as Clip
+from typing import Any
+from moviepy import ColorClip, CompositeVideoClip, vfx
 
 
 # FadeIn
-def fadein_transition(clip: Clip, t: float) -> Clip:
+def fadein_transition(clip: Any, t: float) -> Any:
     return clip.with_effects([vfx.FadeIn(t)])
 
 
 # FadeOut
-def fadeout_transition(clip: Clip, t: float) -> Clip:
+def fadeout_transition(clip: Any, t: float) -> Any:
     return clip.with_effects([vfx.FadeOut(t)])
 
 
 # SlideIn
-def slidein_transition(clip: Clip, t: float, side: str) -> Clip:
+def slidein_transition(clip: Any, t: float, side: str) -> Any:
     width, height = clip.size
 
     def position(current_time: float):
@@ -42,7 +39,7 @@ def slidein_transition(clip: Clip, t: float, side: str) -> Clip:
 
 
 # SlideOut
-def slideout_transition(clip: Clip, t: float, side: str) -> Clip:
+def slideout_transition(clip: Any, t: float, side: str) -> Any:
     width, height = clip.size
     transition_start = max(clip.duration - t, 0)
 
