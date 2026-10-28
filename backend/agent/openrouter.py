@@ -13,18 +13,21 @@ class OpenRouterClient:
         self.prompt_tokens = 0
         self.eval_tokens = 0
         self.duration_ns = 0  # Initialize duration_ns to track response time
+        self._auth_failed = False
 
     def logUsage(self):
         return self.prompt_tokens, self.eval_tokens, self.prompt_tokens + self.eval_tokens, self.duration_ns
     
     def generateAIResponse(self, prompt, model = "openrouter/free"):
+        if self._auth_failed or not self.api_key:
+            return None
         start_time = time.perf_counter()
         try:
             client = OpenAI(
                 base_url="https://openrouter.ai/api/v1",
                 api_key=self.api_key,
-                timeout=25.0,
-                max_retries=1,
+                timeout=12.0,
+                max_retries=0,
             )
 
             completion = client.chat.completions.create(
@@ -52,6 +55,8 @@ class OpenRouterClient:
                 self.eval_tokens = 0
             return completion.choices[0].message.content
         except Exception as e:
+            if "401" in str(e) or "User not found" in str(e):
+                self._auth_failed = True
             print(f"Error calling OpenRouter API: {e}")
             return None
         

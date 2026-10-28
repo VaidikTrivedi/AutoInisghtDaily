@@ -26,7 +26,20 @@ from openai import OpenAI
 from app.config import config
 from app.utils import utils
 
-_DEFAULT_EDGE_TTS_TIMEOUT_SECONDS = 30.0
+import socket as _socket
+import aiohttp as _aiohttp
+
+_ORIG_TCP_CONNECTOR_INIT = _aiohttp.TCPConnector.__init__
+
+
+def _ipv4_tcp_connector_init(self, *args, **kwargs):
+    kwargs.setdefault("family", _socket.AF_INET)
+    _ORIG_TCP_CONNECTOR_INIT(self, *args, **kwargs)
+
+
+_aiohttp.TCPConnector.__init__ = _ipv4_tcp_connector_init
+
+_DEFAULT_EDGE_TTS_TIMEOUT_SECONDS = 45.0
 _MIMO_DEFAULT_BASE_URL = "https://api.xiaomimimo.com/v1"
 _MIMO_DEFAULT_TTS_MODEL = "mimo-v2.5-tts"
 NO_VOICE_NAME = "no-voice"
@@ -661,7 +674,7 @@ def stream_edge_tts_chunks(
         on_chunk: 每拿到一个事件块时执行的回调
         timeout_seconds: 单次流式请求总超时；为 None 时不启用超时。
     """
-    if hasattr(communicate, "stream_sync"):
+    if hasattr(communicate, "stream_sync") and not isinstance(communicate, edge_tts.Communicate):
         if timeout_seconds:
             _stream_edge_tts_sync_with_timeout(
                 communicate, on_chunk, timeout_seconds
@@ -734,6 +747,26 @@ def azure_tts_v1(
                         "failed to remove empty tts file: "
                         f"{voice_file}, error: {str(remove_error)}"
                     )
+    # Fallback on macOS if Microsoft's edge_tts websocket is throttled/unreachable
+    if os.path.exists("/usr/bin/say"):
+        try:
+            aiff_file = f"{voice_file}.aiff"
+            wpm = max(160, min(260, int(round(180 * float(voice_rate or 1.0)))))
+            subprocess.run(["/usr/bin/say", "-r", str(wpm), "-o", aiff_file, text], check=True, timeout=30)
+            subprocess.run(
+                [utils.get_ffmpeg_binary(), "-y", "-i", aiff_file, "-c:a", "libmp3lame", "-q:a", "2", voice_file],
+                check=True,
+                capture_output=True,
+                timeout=30,
+            )
+            if os.path.exists(aiff_file):
+                os.remove(aiff_file)
+            dur = _get_audio_duration_from_file(voice_file)
+            if dur > 0:
+                logger.info(f"macos say fallback completed: {voice_file} ({dur:.2f}s)")
+                return populate_legacy_submaker_with_full_text(SubMaker(), text, dur)
+        except Exception as fallback_exc:
+            logger.warning(f"macos say fallback failed: {fallback_exc}")
     return None
 
 

@@ -276,6 +276,8 @@ def _write_videofile_with_codec_fallback(clip, output_file: str, codec: str, **k
     生成任务不能因为高级编码器不可用而整体失败，所以这里把回退集中处理。
     """
     effective_codec = _get_effective_video_codec(codec)
+    kwargs.setdefault("bitrate", "2800k")
+    kwargs.setdefault("ffmpeg_params", ["-movflags", "+faststart"])
     try:
         clip.write_videofile(output_file, codec=effective_codec, **kwargs)
         return effective_codec
@@ -1216,17 +1218,18 @@ def generate_video(
             clip = create_text_clip(subtitle_item=item)
             text_clips.append(clip)
         overlay_layers: list[Any] = [video_clip]
-        try:
-            hud_clip = _create_trending_broadcast_overlay_clip(
-                video_width=video_width,
-                video_height=video_height,
-                subject=params.video_subject,
-                duration=video_clip.duration,
-                font_path=font_path,
-            )
-            overlay_layers.append(hud_clip)
-        except Exception as e:
-            logger.warning(f"failed to create broadcast HUD overlay: {e}")
+        if not getattr(params, "story_segments", None):
+            try:
+                hud_clip = _create_trending_broadcast_overlay_clip(
+                    video_width=video_width,
+                    video_height=video_height,
+                    subject=params.video_subject,
+                    duration=video_clip.duration,
+                    font_path=font_path,
+                )
+                overlay_layers.append(hud_clip)
+            except Exception as e:
+                logger.warning(f"failed to create broadcast HUD overlay: {e}")
         overlay_layers.extend(text_clips)
         video_clip = CompositeVideoClip(overlay_layers)
 

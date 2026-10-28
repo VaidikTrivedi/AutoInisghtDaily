@@ -7,8 +7,8 @@ from loguru import logger
 
 from app.config import config
 from app.models import const
-from app.models.schema import VideoConcatMode, VideoParams
-from app.services import llm, material, subtitle, twelvelabs, video, voice, upload_post
+from app.models.schema import VideoAspect, VideoConcatMode, VideoParams
+from app.services import llm, material, story_renderer, subtitle, twelvelabs, video, voice, upload_post
 from app.services import state as sm
 from app.utils import file_security, utils
 
@@ -224,6 +224,13 @@ def generate_subtitle(task_id, params, video_script, sub_maker, audio_file):
 
 
 def get_video_materials(task_id, params, video_terms, audio_duration):
+    story_segments = getattr(params, "story_segments", None)
+    if story_segments and isinstance(story_segments, list) and len(story_segments) > 0:
+        logger.info(
+            f"\n\n## using {len(story_segments)} editorial story segments (og:image / entity photos) for broadcast rendering"
+        )
+        return ["story_segments_mode"]
+
     if params.video_source == "local":
         logger.info("\n\n## preprocess local materials")
         materials = video.preprocess_video(
@@ -262,7 +269,7 @@ def get_video_materials(task_id, params, video_terms, audio_duration):
 
 
 def generate_final_videos(
-    task_id, params, downloaded_videos, audio_file, subtitle_path
+    task_id, params, downloaded_videos, audio_file, subtitle_path, audio_duration: float = 0.0
 ):
     final_video_paths = []
     combined_video_paths = []
@@ -274,6 +281,10 @@ def generate_final_videos(
         video_concat_mode = VideoConcatMode.random
     video_transition_mode = params.video_transition_mode
 
+    aspect = VideoAspect(params.video_aspect)
+    video_width, video_height = aspect.to_resolution()
+    story_segments = getattr(params, "story_segments", None)
+
     _progress = 50
     for i in range(params.video_count):
         index = i + 1
@@ -281,16 +292,32 @@ def generate_final_videos(
             utils.task_dir(task_id), f"combined-{index}.mp4"
         )
         logger.info(f"\n\n## combining video: {index} => {combined_video_path}")
-        video.combine_videos(
-            combined_video_path=combined_video_path,
-            video_paths=downloaded_videos,
-            audio_file=audio_file,
-            video_aspect=params.video_aspect,
-            video_concat_mode=video_concat_mode,
-            video_transition_mode=video_transition_mode,
-            max_clip_duration=params.video_clip_duration,
-            threads=params.n_threads,
-        )
+        if story_segments and isinstance(story_segments, list) and len(story_segments) > 0:
+            effective_duration = float(audio_duration or voice.get_audio_duration(audio_file) or 45.0)
+            story_renderer.render_story_segments_video(
+                task_id=task_id,
+                story_segments=story_segments,
+                subtitle_path=subtitle_path,
+                audio_duration=effective_duration,
+                output_file=combined_video_path,
+                video_width=video_width,
+                video_height=video_height,
+                fps=30,
+                fallback_video_paths=[
+                    v for v in (downloaded_videos or []) if v != "story_segments_mode"
+                ],
+            )
+        else:
+            video.combine_videos(
+                combined_video_path=combined_video_path,
+                video_paths=downloaded_videos,
+                audio_file=audio_file,
+                video_aspect=params.video_aspect,
+                video_concat_mode=video_concat_mode,
+                video_transition_mode=video_transition_mode,
+                max_clip_duration=params.video_clip_duration,
+                threads=params.n_threads,
+            )
 
         _progress += 50 / params.video_count / 2
         sm.state.update_task(task_id, progress=int(_progress))
@@ -305,6 +332,16 @@ def generate_final_videos(
             output_file=final_video_path,
             params=params,
         )
+        if index == 1 and os.path.exists(final_video_path):
+            try:
+                import shutil
+                from backend.upload import compress_video_if_needed
+                compress_video_if_needed(final_video_path)
+                cards_dir = os.getenv("IMAGE_DIR") or path.join(utils.root_dir(), "..", "insta_news_cards")
+                os.makedirs(cards_dir, exist_ok=True)
+                shutil.copy2(final_video_path, path.join(cards_dir, "final-1.mp4"))
+            except Exception as copy_exc:
+                logger.debug(f"could not copy final-1.mp4 to cards_dir: {copy_exc}")
 
         _progress += 50 / params.video_count / 2
         sm.state.update_task(task_id, progress=int(_progress))
@@ -410,7 +447,12 @@ def start(task_id, params: VideoParams, stop_at: str = "video"):
 
     # 6. Generate final videos
     final_video_paths, combined_video_paths = generate_final_videos(
-        task_id, params, downloaded_videos, audio_file, subtitle_path
+        task_id,
+        params,
+        downloaded_videos,
+        audio_file,
+        subtitle_path,
+        audio_duration=float(audio_duration or 0.0),
     )
 
     if not final_video_paths:

@@ -387,7 +387,7 @@ async function createScript() {
     const scriptText = document.getElementById('scriptText');
     const subjectEl = document.getElementById('videoSubject');
     const captionEl = document.getElementById('videoCaption');
-    const maxStories = parseInt(document.getElementById('videoMaxStories')?.value || '5', 10) || 5;
+    const maxStories = parseInt(document.getElementById('videoMaxStories')?.value || '10', 10) || 10;
     if (resultEl) resultEl.textContent = '';
     if (previewEl) previewEl.style.display = 'none';
 
@@ -399,8 +399,8 @@ async function createScript() {
         }
 
         if (resultEl) {
-            const estDur = scriptData.estimated_duration_seconds ? ` (~${scriptData.estimated_duration_seconds}s at 1.15x pace)` : '';
-            resultEl.innerHTML = `✅ Trending Reels script created from top ${scriptData.items} high-impact stories${estDur}`;
+            const estDur = scriptData.estimated_duration_seconds ? ` (~${scriptData.estimated_duration_seconds}s at 1.18x pace)` : '';
+            resultEl.innerHTML = `✅ Trending Reels script created from top ${scriptData.items} global stories${estDur}`;
         }
         
         if (scriptText) {
@@ -416,6 +416,9 @@ async function createScript() {
         }
         if (Array.isArray(scriptData.video_terms)) {
             state.videoTerms = scriptData.video_terms;
+        }
+        if (Array.isArray(scriptData.story_segments)) {
+            state.storySegments = scriptData.story_segments;
         }
 
         showToast('Trending Reels script & viral caption created!', 'success');
@@ -439,11 +442,11 @@ async function generateVideo() {
     const captionEl = document.getElementById('videoCaption');
     const voiceInput = document.getElementById('videoVoiceName');
     const voiceName = (voiceInput?.value || 'en-US-AndrewMultilingualNeural-Male').trim() || 'en-US-AndrewMultilingualNeural-Male';
-    const voiceRate = parseFloat(document.getElementById('videoVoiceRate')?.value || '1.15') || 1.15;
+    const voiceRate = parseFloat(document.getElementById('videoVoiceRate')?.value || '1.18') || 1.18;
     const clipDuration = parseInt(document.getElementById('videoClipDuration')?.value || '3', 10) || 3;
     const transitionMode = (document.getElementById('videoTransitionMode')?.value || 'FadeIn').trim();
     const bgmType = (document.getElementById('videoBgmType')?.value || 'random').trim();
-    const maxStories = parseInt(document.getElementById('videoMaxStories')?.value || '5', 10) || 5;
+    const maxStories = parseInt(document.getElementById('videoMaxStories')?.value || '10', 10) || 10;
     if (resultEl) resultEl.textContent = '';
 
     try {
@@ -457,8 +460,8 @@ async function generateVideo() {
                 scriptTextEl.textContent = script;
                 if (previewEl) previewEl.style.display = 'block';
                 if (scriptResultEl) {
-                    const estDur = scriptData.estimated_duration_seconds ? ` (~${scriptData.estimated_duration_seconds}s at 1.15x pace)` : '';
-                    scriptResultEl.innerHTML = `✅ Trending Reels script created from top ${scriptData.items} high-impact stories${estDur}`;
+                    const estDur = scriptData.estimated_duration_seconds ? ` (~${scriptData.estimated_duration_seconds}s at 1.18x pace)` : '';
+                    scriptResultEl.innerHTML = `✅ Trending Reels script created from top ${scriptData.items} global stories${estDur}`;
                 }
             }
             if (subjectEl && scriptData.hook_headline) {
@@ -470,8 +473,11 @@ async function generateVideo() {
             if (Array.isArray(scriptData.video_terms)) {
                 state.videoTerms = scriptData.video_terms;
             }
+            if (Array.isArray(scriptData.story_segments)) {
+                state.storySegments = scriptData.story_segments;
+            }
         }
-        const subject = (subjectEl?.value || 'BREAKING NEWS BRIEFING').trim() || 'BREAKING NEWS BRIEFING';
+        const subject = (subjectEl?.value || 'TOP 10 GLOBAL NEWS').trim() || 'TOP 10 GLOBAL NEWS';
         showLoading('Starting trending Reel video generation...');
 
         const videoData = await apiCall('/api/video/generate', {
@@ -480,6 +486,7 @@ async function generateVideo() {
                 script: script,
                 subject: subject,
                 video_terms: state.videoTerms || null,
+                story_segments: state.storySegments || null,
                 video_aspect: '9:16',
                 video_count: 1,
                 voice_name: voiceName,
@@ -489,7 +496,7 @@ async function generateVideo() {
                 bgm_type: bgmType,
                 bgm_volume: 0.12,
                 subtitle_position: 'custom',
-                custom_position: 72.0,
+                custom_position: 75.0,
                 font_name: 'Montserrat-Bold.ttf',
                 font_size: 52,
                 text_fore_color: '#FFFFFF',

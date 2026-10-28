@@ -28,6 +28,8 @@ if MPT_DIR.exists():
 
 from backend.agent import AIAgent
 from backend.content import (
+    GLOBAL_NEWS_SOURCES,
+    extract_article_image,
     get_headlines,
     summarize_news_for_image,
     get_description,
@@ -39,8 +41,9 @@ from backend.content import (
     stats,
 )
 from backend.image_generator import generate_images, generate_background_image_prompt, generate_background_image, print_news_on_image, save_image
-from backend.upload import upload_all_images, get_images, cleanup_server, upload_to_stage, upload_file_to_stage
+from backend.upload import upload_all_images, get_images, cleanup_server, upload_to_stage, upload_file_to_stage, upload_carousel_to_stage
 from backend.post import post_to_instagram, post_video_to_instagram, read_caption
+from generate_trending_video import render_trending_video
 from news_video_engine.app.controllers.v1.video import create_task as mpt_create_task, sm as mpt_state
 from news_video_engine.app.models.schema import TaskVideoRequest
 from news_video_engine.app.config import config as mpt_config
@@ -217,18 +220,19 @@ class AISettingsUpdate(BaseModel):
 
 class GenerateVideoRequest(BaseModel):
     script: str
-    subject: str = "BREAKING NEWS BRIEFING"
+    subject: str = "TOP 10 GLOBAL NEWS"
     video_terms: Optional[List[str]] = None
+    story_segments: Optional[List[Dict[str, Any]]] = None
     video_aspect: str = "9:16"
     video_count: int = 1
     voice_name: str = "en-US-AndrewMultilingualNeural-Male"
-    voice_rate: float = 1.15
+    voice_rate: float = 1.18
     video_clip_duration: int = 3
     video_transition_mode: Optional[str] = "FadeIn"
     bgm_type: str = "random"
     bgm_volume: float = 0.12
     subtitle_position: str = "custom"
-    custom_position: float = 72.0
+    custom_position: float = 88.5
     font_name: str = "Montserrat-Bold.ttf"
     font_size: int = 52
     text_fore_color: str = "#FFFFFF"
@@ -319,14 +323,8 @@ async def websocket_status(websocket: WebSocket):
 async def get_sources():
     """Get all configured RSS sources."""
     sources = {
-        'Finance/Trade': {'url': 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114', 'name': 'CNBC'},
-        'Geo-Politics': {'url': 'https://feeds.bbci.co.uk/news/world/rss.xml', 'name': 'BBC'},
-        'Tech': {'url': 'https://techcrunch.com/feed/', 'name': 'TechCrunch'},
-        'Sports-Cricket': {'url': 'https://crickettimes.com/feed', 'name': 'CricketTimes'},
-        'Sports-Football': {'url': 'https://worldsoccer.com/feed', 'name': 'WorldSoccer'},
-        'India': {'url': 'https://indianexpress.com/feed', 'name': 'IndianExpress'},
-        'Innovation': {'url': 'https://newatlas.com/index.rss', 'name': 'NewAtlas'},
-        'Positive-News': {'url': 'https://www.goodnewsnetwork.org/feed', 'name': 'GoodNewsNetwork'}
+        key: {"url": val["url"], "name": val["name"], "category": val["category"]}
+        for key, val in GLOBAL_NEWS_SOURCES.items()
     }
     return {"sources": sources}
 
@@ -345,7 +343,18 @@ async def fetch_headlines(limit: int = 10):
     
     try:
         headlines = get_headlines(limit)
-        news_cache = [{"title": h["title"], "source": h["source"], "link": h["link"], "selected": True} for h in headlines]
+        news_cache = [
+            {
+                "title": h["title"],
+                "source": h["source"],
+                "source_name": h.get("source_name", h["source"]),
+                "category": h.get("category", "GLOBAL NEWS"),
+                "link": h["link"],
+                "image_url": h.get("image_url", ""),
+                "selected": True,
+            }
+            for h in headlines
+        ]
         
         sources = {}
         for h in headlines:
@@ -424,6 +433,7 @@ async def summarize_batch():
             
             description = get_description(news["link"], news["title"])
             summary, hashtag = summarize_news_for_image(agent, news["title"], description, model=app_settings["summary_model"])
+            image_url = news.get("image_url") or extract_article_image(news["link"], news["title"])
             
             summaries_cache.append({
                 "index": i,
@@ -432,6 +442,9 @@ async def summarize_batch():
                 "summary": summary,
                 "hashtag": hashtag,
                 "source": news["link"],
+                "source_name": news.get("source_name", news.get("source", "")),
+                "category": news.get("category", ""),
+                "image_url": image_url,
                 "generated_at": run_timestamp,
             })
             
@@ -484,11 +497,11 @@ async def update_summary(index: int, summary: str, hashtag: str = ""):
     raise HTTPException(status_code=404, detail="Summary not found")
 
 @app.post("/api/script/generate")
-async def generate_script_from_summaries(max_stories: int = 5):
+async def generate_script_from_summaries(max_stories: int = 10):
     """Generate a high-retention trending Instagram Reels script and caption from cached/file summaries."""
     global summaries_cache
     summaries = summaries_cache or _load_today_summaries_from_file() or _load_summaries_from_file(require_today=False)
-    summaries = filter_news_summaries(summaries)
+    summaries = filter_news_summaries(summaries, fetch_missing_images=True)
     if summaries:
         summaries_cache = summaries
         write_post_description(summaries_cache)
@@ -517,6 +530,8 @@ async def generate_script_from_summaries(max_stories: int = 5):
                     "hook_headline": metadata["hook_headline"],
                     "caption": metadata["caption"],
                     "hashtags": metadata["hashtags"],
+                    "video_terms": metadata["video_terms"],
+                    "story_segments": metadata["story_segments"],
                     "curated_count": metadata["curated_count"],
                     "total_available_items": len(summaries),
                     "estimated_duration_seconds": metadata["estimated_duration_seconds"],
@@ -549,6 +564,7 @@ async def generate_script_from_summaries(max_stories: int = 5):
         "caption": metadata["caption"],
         "hashtags": metadata["hashtags"],
         "video_terms": metadata["video_terms"],
+        "story_segments": metadata["story_segments"],
         "estimated_duration_seconds": metadata["estimated_duration_seconds"],
     }
 
@@ -581,23 +597,29 @@ async def generate_video_with_money_printer(http_request: Request, request: Gene
             transition_mode = None
         bgm_type = "" if request.bgm_type in ("none", "None", "off", "false") else (request.bgm_type or "random")
         resolved_terms = request.video_terms
-        if not resolved_terms:
+        resolved_segments = request.story_segments
+        if not resolved_terms or not resolved_segments:
             try:
                 summaries = summaries_cache or _load_today_summaries_from_file() or _load_summaries_from_file(require_today=False)
                 if summaries:
-                    resolved_terms = generate_trending_reel_metadata(summaries, script=script).get("video_terms")
+                    meta = generate_trending_reel_metadata(summaries, script=script, max_stories=10)
+                    if not resolved_terms:
+                        resolved_terms = meta.get("video_terms")
+                    if not resolved_segments:
+                        resolved_segments = meta.get("story_segments")
             except Exception:
-                resolved_terms = None
+                pass
         payload = mpt_create_task(
             http_request,
             TaskVideoRequest(
-                video_subject=request.subject.strip() or "BREAKING NEWS BRIEFING",
+                video_subject=request.subject.strip() or "TOP 10 GLOBAL NEWS",
                 video_script=script,
                 video_terms=resolved_terms,
+                story_segments=resolved_segments,
                 video_aspect=request.video_aspect, # type: ignore
                 video_count=request.video_count,
                 voice_name=request.voice_name.strip() or "en-US-AndrewMultilingualNeural-Male",
-                voice_rate=max(0.8, min(1.5, float(request.voice_rate or 1.15))),
+                voice_rate=max(0.8, min(1.5, float(request.voice_rate or 1.18))),
                 video_clip_duration=max(2, min(8, int(request.video_clip_duration or 3))),
                 video_transition_mode=transition_mode, # type: ignore
                 bgm_type=bgm_type,
@@ -605,7 +627,7 @@ async def generate_video_with_money_printer(http_request: Request, request: Gene
                 match_materials_to_script=True,
                 subtitle_enabled=True,
                 subtitle_position=request.subtitle_position or "custom",
-                custom_position=float(request.custom_position or 72.0),
+                custom_position=float(request.custom_position or 88.5),
                 font_name=request.font_name or "Montserrat-Bold.ttf",
                 font_size=int(request.font_size or 52),
                 text_fore_color=request.text_fore_color or "#FFFFFF",
@@ -713,10 +735,29 @@ async def publish_video_to_instagram(request: PublishVideoRequest):
     if not isinstance(first_video, str):
         raise HTTPException(status_code=400, detail="Invalid video output path")
     try:
-        public_url = upload_file_to_stage(first_video)
+        task_dir = str((Path(mpt_utils.task_dir()) / request.task_id).resolve())
+        staged_items = await asyncio.to_thread(
+            upload_carousel_to_stage,
+            task_dir,
+            first_video,
+        )
         caption = request.caption if request.caption is not None else read_caption().strip()
-        media_id = post_video_to_instagram(public_url, caption=caption or "")
-        return {"success": True, "media_id": media_id, "video_url": public_url}
+        success = await asyncio.to_thread(
+            post_to_instagram,
+            staged_items,
+            caption or "",
+            task_dir,
+            first_video,
+        )
+        if not success:
+            raise RuntimeError("Carousel publication failed; staged and local files kept for retry")
+        await asyncio.to_thread(cleanup_server, task_dir, first_video)
+        return {
+            "success": True,
+            "items_count": len(staged_items),
+            "video_url": staged_items[0]["url"] if staged_items else None,
+            "carousel_urls": [item["url"] for item in staged_items],
+        }
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -1076,8 +1117,8 @@ async def get_ai_status():
 
 # Full Pipeline
 @app.post("/api/pipeline/run")
-async def run_full_pipeline(background_tasks: BackgroundTasks, headline_limit: int = 8):
-    """Run the full pipeline: fetch → summarize → generate → upload → post."""
+async def run_full_pipeline(background_tasks: BackgroundTasks, headline_limit: int = 10):
+    """Run the full pipeline: fetch → summarize → render trending video + 10 story cards → upload 11 items → post single carousel."""
     global pipeline_state
     
     pipeline_state["status"] = "running"
@@ -1089,7 +1130,7 @@ async def run_full_pipeline(background_tasks: BackgroundTasks, headline_limit: i
     log_activity("🚀 Starting full pipeline run", "running", {"headline_limit": headline_limit}, step="pipeline")
     
     try:
-        # Reuse today's summaries if available (resume from image generation onward)
+        # Reuse today's summaries if available
         cached_summaries = _load_today_summaries_from_file()
         if cached_summaries:
             summaries_cache.clear()
@@ -1115,25 +1156,31 @@ async def run_full_pipeline(background_tasks: BackgroundTasks, headline_limit: i
             if pipeline_state["status"] == "error":
                 raise Exception(pipeline_state.get("error", "Summarize failed"))
         
-        # Step 3: Generate images (run inline here; BackgroundTasks only run after response returns)
+        # Step 3: Generate Trending Video (`final-1.mp4`) + 10 Story Cards (`story_card_1..10.png`)
         pipeline_state["status"] = "running"
-        pipeline_state["current_step"] = "Generating images"
+        pipeline_state["current_step"] = "Rendering video & story cards"
         pipeline_state["progress"] = 60
-        pipeline_state["images_completed"] = 0
-        pipeline_state["images_total"] = len(summaries_cache)
         await broadcast_state()
-        await _generate_images_background()
-        if pipeline_state["status"] == "error":
-            raise Exception(pipeline_state.get("error", "Image generation failed"))
+        script_meta = await generate_script_from_summaries(max_stories=min(10, max(2, headline_limit)))
+        render_info = await asyncio.to_thread(
+            render_trending_video,
+            script_meta["script"],
+            script_meta["hook_headline"],
+            script_meta.get("video_terms"),
+            script_meta.get("story_segments"),
+        )
+        videos = (render_info.get("result") or {}).get("videos") or []
+        if not videos:
+            raise Exception("Video generation failed")
 
-        # Step 4: Upload to staging
+        # Step 4: Upload 11 items (1 video + 10 story cards) to staging
         await upload_to_staging()
         while pipeline_state["status"] == "running":
             await asyncio.sleep(0.1)
         if pipeline_state["status"] == "error":
             raise Exception(pipeline_state.get("error", "Upload failed"))
         
-        # Step 5: Post to Instagram
+        # Step 5: Publish single 11-item Carousel to Instagram
         await publish_to_instagram()
         while pipeline_state["status"] == "running":
             await asyncio.sleep(0.1)

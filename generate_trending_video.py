@@ -31,6 +31,7 @@ load_dotenv()
 
 from backend.agent import AIAgent
 from backend.content import (
+    extract_article_image,
     filter_news_summaries,
     generate_trending_reel_metadata,
     generate_video_script,
@@ -39,6 +40,8 @@ from backend.content import (
     summarize_news_for_image,
     write_post_description,
 )
+from backend.post import post_to_instagram
+from backend.upload import cleanup_server, upload_to_stage
 from news_video_engine.app.config import config as mpt_config
 from news_video_engine.app.models.schema import VideoParams
 from news_video_engine.app.services import task as mpt_task
@@ -54,12 +57,12 @@ TRENDING_VIDEO_DEFAULTS = {
     "video_count": 1,
     "voice_name": "en-US-AndrewMultilingualNeural-Male",
     "voice_volume": 1.0,
-    "voice_rate": 1.15,
+    "voice_rate": 1.18,
     "bgm_type": "random",
     "bgm_volume": 0.12,
     "subtitle_enabled": True,
     "subtitle_position": "custom",
-    "custom_position": 72.0,
+    "custom_position": 88.5,
     "font_name": "Montserrat-Bold.ttf",
     "text_fore_color": "#FFFFFF",
     "text_background_color": "#0F172A",
@@ -92,44 +95,66 @@ def configure_video_engine() -> None:
     mpt_config.app["twelvelabs_api_keys"] = _csv_env("MPT_TWELVELABS_API_KEYS")
     mpt_config.app["pixabay_api_keys"] = _csv_env("MPT_PIXABAY_API_KEYS")
     mpt_config.app["coverr_api_keys"] = _csv_env("MPT_COVERR_API_KEYS")
+    mpt_config.app["video_codec"] = "h264_videotoolbox"
 
 
-def load_or_fetch_summaries(agent: AIAgent, model: str, fetch_fresh: bool = False, limit: int = 8) -> list[dict]:
+def load_or_fetch_summaries(agent: AIAgent, model: str, fetch_fresh: bool = False, limit: int = 10) -> list[dict]:
     image_dir = Path(os.getenv("IMAGE_DIR") or "insta_news_cards")
     summaries_file = image_dir / "news_summaries.json"
 
+    existing_valid: list[dict] = []
     if not fetch_fresh and summaries_file.exists():
         try:
             with open(summaries_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            valid = filter_news_summaries(data if isinstance(data, list) else [])
-            if valid:
-                return valid
+            existing_valid = filter_news_summaries(
+                data if isinstance(data, list) else [],
+                fetch_missing_images=True,
+            )
+            if len(existing_valid) >= limit:
+                write_post_description(existing_valid)
+                return existing_valid[:limit]
         except Exception as e:
             print(f"Warning: could not read {summaries_file}: {e}")
 
-    print(f"Fetching {limit} fresh headlines...")
-    headlines = get_headlines(limit)
-    summaries = []
+    # Top up or fetch fresh headlines so we have a full `limit` (10) global stories
+    needed = limit - len(existing_valid)
+    print(f"Fetching fresh global headlines to reach {limit} stories (currently have {len(existing_valid)})...")
+    headlines = get_headlines(max(limit, 12))
+    seen_titles = {
+        str(item.get("headline") or item.get("original_title") or "").strip().lower()
+        for item in existing_valid
+    }
+    summaries = list(existing_valid)
     now_iso = datetime.now().isoformat()
-    for i, item in enumerate(headlines):
+    for item in headlines:
+        if len(summaries) >= limit:
+            break
+        norm_title = item["title"].strip().lower()
+        if norm_title in seen_titles:
+            continue
+        seen_titles.add(norm_title)
         desc = get_description(item["link"], item["title"])
         summary, hashtag = summarize_news_for_image(agent, item["title"], desc, model=model)
+        image_url = item.get("image_url") or extract_article_image(item["link"], item["title"])
         summaries.append(
             {
-                "index": i,
+                "index": len(summaries),
                 "original_title": item["title"],
                 "headline": item["title"],
                 "summary": summary,
                 "hashtag": hashtag,
                 "source": item["link"],
+                "source_name": item.get("source_name", item.get("source", "")),
+                "category": item.get("category", "GLOBAL NEWS"),
+                "image_url": image_url,
                 "generated_at": now_iso,
             }
         )
     return write_post_description(summaries)
 
 
-def build_trending_script_and_metadata(max_stories: int = 5, fetch_fresh: bool = False) -> dict:
+def build_trending_script_and_metadata(max_stories: int = 10, fetch_fresh: bool = False) -> dict:
     run_locally = os.getenv("RUN_LOCALLY", "False").lower() == "true"
     provider = AIAgent.OLLAMA if run_locally else os.getenv("AI_PROVIDER", AIAgent.OPENROUTER)
     model = (
@@ -139,7 +164,7 @@ def build_trending_script_and_metadata(max_stories: int = 5, fetch_fresh: bool =
     )
     agent = AIAgent(ai_provider=provider, api_key=os.getenv("OPENROUTER_API_KEY"))
 
-    summaries = load_or_fetch_summaries(agent, model=model, fetch_fresh=fetch_fresh)
+    summaries = load_or_fetch_summaries(agent, model=model, fetch_fresh=fetch_fresh, limit=max(10, max_stories))
     if not summaries:
         raise RuntimeError("No valid news summaries available to generate script.")
 
@@ -155,12 +180,14 @@ def build_trending_script_and_metadata(max_stories: int = 5, fetch_fresh: bool =
         "caption": metadata["caption"],
         "hashtags": metadata["hashtags"],
         "video_terms": metadata["video_terms"],
+        "story_segments": metadata["story_segments"],
         "curated_count": metadata["curated_count"],
         "total_available_items": len(summaries),
         "estimated_duration_seconds": metadata["estimated_duration_seconds"],
         "video_params": {
             "video_subject": metadata["hook_headline"],
             "video_terms": metadata["video_terms"],
+            "story_segments": metadata["story_segments"],
             **TRENDING_VIDEO_DEFAULTS,
         },
         "generated_at": datetime.now().isoformat(),
@@ -178,6 +205,7 @@ def render_trending_video(
     script: str,
     subject: str,
     video_terms: list[str] | None = None,
+    story_segments: list[dict] | None = None,
     voice_name: str = TRENDING_VIDEO_DEFAULTS["voice_name"],
     voice_rate: float = TRENDING_VIDEO_DEFAULTS["voice_rate"],
     clip_duration: int = TRENDING_VIDEO_DEFAULTS["video_clip_duration"],
@@ -187,9 +215,10 @@ def render_trending_video(
     configure_video_engine()
     task_id = mpt_utils.get_uuid()
     params = VideoParams(
-        video_subject=subject or "BREAKING NEWS BRIEFING",
+        video_subject=subject or "TOP 10 GLOBAL NEWS",
         video_script=script,
         video_terms=video_terms or [],
+        story_segments=story_segments,
         video_aspect=TRENDING_VIDEO_DEFAULTS["video_aspect"],
         video_concat_mode=TRENDING_VIDEO_DEFAULTS["video_concat_mode"],
         video_transition_mode=TRENDING_VIDEO_DEFAULTS["video_transition_mode"],
@@ -211,24 +240,61 @@ def render_trending_video(
         font_size=TRENDING_VIDEO_DEFAULTS["font_size"],
         stroke_color=TRENDING_VIDEO_DEFAULTS["stroke_color"],
         stroke_width=TRENDING_VIDEO_DEFAULTS["stroke_width"],
+        n_threads=8,
     )
     result = mpt_task.start(task_id=task_id, params=params, stop_at="video")
     return {"task_id": task_id, "result": result}
 
 
+def publish_trending_carousel(
+    task_id: str | None = None,
+    video_path: str | None = None,
+    caption: str | None = None,
+) -> bool:
+    """
+    Stage and publish a SINGLE 11-item Instagram Carousel post containing:
+      1. `final-1.mp4` (rendered video with captions & voiceover)
+      2. `story_card_1.png` through `story_card_10.png`
+    """
+    task_dir = str(Path(mpt_utils.task_dir()) / task_id) if task_id else None
+    staged_items = upload_to_stage(task_dir=task_dir, video_path=video_path)
+    success = post_to_instagram(
+        staged_items=staged_items,
+        caption=caption,
+        task_dir=task_dir,
+        video_path=video_path,
+    )
+    if success:
+        cleanup_server(task_dir=task_dir, video_path=video_path)
+    else:
+        print("⚠️ Publish did not complete; keeping staged and local files intact for retry.")
+    return success
+
+
 def main():
     parser = argparse.ArgumentParser(description="Generate a Trending Instagram Reels news script and video.")
-    parser.add_argument("--max-stories", type=int, default=5, help="Number of top high-curiosity stories to curate (default: 5)")
+    parser.add_argument("--max-stories", type=int, default=10, help="Number of top high-curiosity stories to curate (default: 10)")
     parser.add_argument("--fetch", action="store_true", help="Fetch fresh RSS headlines before generating")
     parser.add_argument("--script-only", action="store_true", help="Only generate the trending script and caption without rendering MP4")
+    parser.add_argument("--publish", action="store_true", help="Publish the 11-item Carousel (final-1.mp4 + story_card_1..10) to Instagram")
+    parser.add_argument("--publish-only", action="store_true", help="Publish the most recently rendered 11-item Carousel without re-rendering")
+    parser.add_argument("--task-id", type=str, default=None, help="Specific video task ID to publish when using --publish-only")
     parser.add_argument("--voice", type=str, default=TRENDING_VIDEO_DEFAULTS["voice_name"], help="TTS voice name")
-    parser.add_argument("--rate", type=float, default=TRENDING_VIDEO_DEFAULTS["voice_rate"], help="Voice speed multiplier (default: 1.15)")
+    parser.add_argument("--rate", type=float, default=TRENDING_VIDEO_DEFAULTS["voice_rate"], help="Voice speed multiplier (default: 1.18)")
     parser.add_argument("--clip-duration", type=int, default=TRENDING_VIDEO_DEFAULTS["video_clip_duration"], help="Max seconds per B-roll cut (default: 3)")
     args = parser.parse_args()
+
+    if args.publish_only:
+        print("\n🚀 Publishing 11-item Carousel (1 Video + 10 Story Cards) to Instagram...")
+        ok = publish_trending_carousel(task_id=args.task_id)
+        if not ok:
+            sys.exit(1)
+        return
 
     payload = build_trending_script_and_metadata(max_stories=args.max_stories, fetch_fresh=args.fetch)
     print("\n" + "=" * 70)
     print(f"🔥 TOP HOOK BANNER : {payload['hook_headline']}")
+    print(f"📰 CURATED STORIES : {payload['curated_count']} stories with editorial hero photos")
     print(f"⏱️  EST. DURATION   : ~{payload['estimated_duration_seconds']}s ({len(payload['script'].split())} words at {args.rate}x speed)")
     print("=" * 70)
     print("\n🎙️  TRENDING REELS VOICEOVER SCRIPT:\n")
@@ -246,6 +312,7 @@ def main():
         script=payload["script"],
         subject=payload["hook_headline"],
         video_terms=payload.get("video_terms"),
+        story_segments=payload.get("story_segments"),
         voice_name=args.voice,
         voice_rate=args.rate,
         clip_duration=args.clip_duration,
@@ -258,6 +325,16 @@ def main():
     print(f"\n✅ Trending Reel rendered successfully!")
     print(f"   Task ID    : {render_info['task_id']}")
     print(f"   Video Path : {videos[0]}")
+
+    if args.publish:
+        print("\n🚀 Publishing 11-item Carousel (1 Video + 10 Story Cards) to Instagram...")
+        ok = publish_trending_carousel(
+            task_id=render_info["task_id"],
+            video_path=videos[0],
+            caption=payload["caption"],
+        )
+        if not ok:
+            sys.exit(1)
 
 
 if __name__ == "__main__":

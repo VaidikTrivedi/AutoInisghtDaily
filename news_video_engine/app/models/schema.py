@@ -83,20 +83,21 @@ class VideoParams(BaseModel):
     video_materials: Optional[List[MaterialInfo]] = (
         None  # Materials used to generate the video
     )
+    story_segments: Optional[List[dict[str, Any]]] = None
     
     custom_audio_file: Optional[str] = None  # Custom audio file path, will ignore TTS and can still use Whisper subtitles
     video_language: Optional[str] = ""  # auto detect
 
     voice_name: Optional[str] = "en-US-AndrewMultilingualNeural-Male"
     voice_volume: Optional[float] = 1.0
-    voice_rate: Optional[float] = 1.15
+    voice_rate: Optional[float] = 1.18
     bgm_type: Optional[str] = "random"
     bgm_file: Optional[str] = ""
     bgm_volume: Optional[float] = 0.12
 
     subtitle_enabled: Optional[bool] = True
     subtitle_position: Optional[str] = config.ui.get("subtitle_position", "custom")  # top, bottom, center, custom
-    custom_position: float = config.ui.get("custom_position", 72.0)
+    custom_position: float = config.ui.get("custom_position", 75.0)
     font_name: Optional[str] = "Montserrat-Bold.ttf"
     text_fore_color: Optional[str] = "#FFFFFF"
     text_background_color: Union[bool, str] = "#0F172A"
