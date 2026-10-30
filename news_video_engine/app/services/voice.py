@@ -39,7 +39,7 @@ def _ipv4_tcp_connector_init(self, *args, **kwargs):
 
 _aiohttp.TCPConnector.__init__ = _ipv4_tcp_connector_init
 
-_DEFAULT_EDGE_TTS_TIMEOUT_SECONDS = 45.0
+_DEFAULT_EDGE_TTS_TIMEOUT_SECONDS = 150.0
 _MIMO_DEFAULT_BASE_URL = "https://api.xiaomimimo.com/v1"
 _MIMO_DEFAULT_TTS_MODEL = "mimo-v2.5-tts"
 NO_VOICE_NAME = "no-voice"
@@ -735,7 +735,21 @@ def azure_tts_v1(
                 logger.warning("failed, sub_maker.get_srt() is empty")
                 continue
 
-            logger.info(f"completed, output file: {voice_file}")
+            expected_words = len(re.findall(r"[A-Za-z0-9]+", text))
+            spoken_text = " ".join(
+                unescape(getattr(c, "content", "") or "") for c in getattr(sub_maker, "cues", [])
+            ) or " ".join(str(s) for s in getattr(sub_maker, "subs", []))
+            spoken_words = len(re.findall(r"[A-Za-z0-9]+", spoken_text))
+            dur = _get_audio_duration_from_submaker(sub_maker)
+            min_expected_dur = max(2.0, expected_words / 4.2)
+            if expected_words >= 20 and (spoken_words < int(expected_words * 0.85) or dur < min_expected_dur):
+                logger.warning(
+                    f"incomplete TTS stream (spoken_words={spoken_words}/{expected_words}, "
+                    f"duration={dur:.2f}s < {min_expected_dur:.2f}s), retrying..."
+                )
+                continue
+
+            logger.info(f"completed, output file: {voice_file} ({dur:.2f}s, {spoken_words}/{expected_words} words)")
             return sub_maker
         except Exception as e:
             logger.error(f"failed, error: {str(e)}")
@@ -752,12 +766,12 @@ def azure_tts_v1(
         try:
             aiff_file = f"{voice_file}.aiff"
             wpm = max(160, min(260, int(round(180 * float(voice_rate or 1.0)))))
-            subprocess.run(["/usr/bin/say", "-r", str(wpm), "-o", aiff_file, text], check=True, timeout=30)
+            subprocess.run(["/usr/bin/say", "-r", str(wpm), "-o", aiff_file, text], check=True, timeout=90)
             subprocess.run(
                 [utils.get_ffmpeg_binary(), "-y", "-i", aiff_file, "-c:a", "libmp3lame", "-q:a", "2", voice_file],
                 check=True,
                 capture_output=True,
-                timeout=30,
+                timeout=90,
             )
             if os.path.exists(aiff_file):
                 os.remove(aiff_file)
