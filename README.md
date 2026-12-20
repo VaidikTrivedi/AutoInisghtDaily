@@ -167,6 +167,3 @@ The project supports two AI providers via the `AIAgent` abstraction:
 ---
 
 ## Follow @AutoInsightDaily on Instagram for the latest AI-summarized news
-
-
-copilot --resume=64b9a703-bb6d-4062-a5a4-4d0bab78c2c4
